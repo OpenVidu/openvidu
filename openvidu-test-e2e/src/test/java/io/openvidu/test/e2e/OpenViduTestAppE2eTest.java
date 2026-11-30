@@ -1014,7 +1014,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		// openvidu-server
 		String subscriberPortInSfue = getConnectedSfuPortForSubscriberPC(punchbagUser, 0);
 		if (subscriberPortInSfue == null) {
-			log.info("Pion single peer connection mode is in use. Only publisher PC available, using port "
+			log.info("Single peer connection mode is in use. Only publisher PC available, using port "
 					+ publisherPortInSfu);
 		}
 
@@ -3133,7 +3133,8 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 			+ "const tick = async () => {"
 			+ "  if (sampler.stop) return;"
 			+ "  try {"
-			+ "    const stats = await room.localParticipant.engine.pcManager.subscriber._pc.getStats();"
+			+ "    const pcManager = room.localParticipant.engine.pcManager;"
+			+ "    const stats = await (pcManager.subscriber || pcManager.publisher)._pc.getStats();" // no subscriber with a single peer connection
 			+ "    const now = performance.now();"
 			+ "    const codecs = {};"
 			+ "    stats.forEach(r => { if (r.type === 'codec') codecs[r.id] = r.mimeType; });"
@@ -3712,9 +3713,11 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	/**
 	 * Every participant keeps livekit-client's default singlePeerConnection, which
 	 * the testapp turns off. On Pion they join through /rtc/v1 with a single peer
-	 * connection; on mediasoup the server answers /rtc/v1 with a 404 and
-	 * livekit-client joins again through /rtc with two peer connections. Either
-	 * way, the backup codec works as with the testapp's default
+	 * connection. On mediasoup the server answers /rtc/v1 with a 404 and
+	 * livekit-client joins again through /rtc with two peer connections, unless the
+	 * server has openvidu.mediasoup.single_peer_connection on (tell the test with
+	 * -DOPENVIDU_MEDIASOUP_SINGLE_PEER_CONNECTION=true). Either way, the backup
+	 * codec works as with the testapp's default
 	 */
 	@Test
 	@DisplayName("Backup codec single peer connection")
@@ -3864,7 +3867,8 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	/**
 	 * A Chrome publisher sends codec ("av1" or "vp9") with a VP8 backup and the
 	 * given policy; a Chrome subscriber receives codec. Then a Chrome subscriber
-	 * whose testapp renames codec in every offer it receives subscribes: it must
+	 * whose testapp renames codec in every offer it receives (or leaves it out of
+	 * the offers it makes, with a single peer connection) subscribes: it must
 	 * receive VP8, and the first subscriber end up with chromeCodecAfter
 	 */
 	private void backupCodecSubscriberWithoutCodecTest(String policy, String codec, String chromeCodecAfter)
@@ -3931,10 +3935,17 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 				+ codec + " (bytesSent " + previous + ")");
 	}
 
-	/** Turns on singlePeerConnection, livekit-client's default, in the instance */
+	/**
+	 * Turns on singlePeerConnection, livekit-client's default, in the instance. It
+	 * is already on when the testapp was opened with ?singlePeerConnection=true
+	 */
 	private void enableSinglePeerConnection(OpenViduTestappUser user, int instance) throws Exception {
 		this.waitAndClick(user, "#room-options-btn-" + instance);
-		this.waitAndClick(user, "#room-singlePeerConnection");
+		final WebElement checkbox = user.getWaiter()
+				.until(ExpectedConditions.presenceOfElementLocated(By.cssSelector("#room-singlePeerConnection input")));
+		if (!checkbox.isSelected()) {
+			this.waitAndClick(user, "#room-singlePeerConnection");
+		}
 		this.waitAndClick(user, "#close-dialog-btn");
 		Thread.sleep(300);
 	}
@@ -3942,7 +3953,9 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	/**
 	 * The connected Room of the testapp instance joined through the signal path of
 	 * the engine given with -DOPENVIDU_RTC_ENGINE: /rtc/v1 (single peer connection)
-	 * on Pion, /rtc (two peer connections) on mediasoup
+	 * on Pion, and on mediasoup with
+	 * -DOPENVIDU_MEDIASOUP_SINGLE_PEER_CONNECTION=true; /rtc (two peer connections)
+	 * on mediasoup otherwise
 	 */
 	private void assertSignalPathOfEngine(OpenViduTestappUser user, int instance) {
 		Assertions.assertEquals(Boolean.TRUE, ((JavascriptExecutor) user.getDriver())
@@ -3954,7 +3967,9 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 				v0 ? "/rtc (two peer connections)" : "/rtc/v1 (single peer connection)");
 		final String engine = System.getProperty("OPENVIDU_RTC_ENGINE");
 		if (engine != null) {
-			Assertions.assertEquals("mediasoup".equals(engine), v0,
+			final boolean expectV0 = "mediasoup".equals(engine)
+					&& !Boolean.getBoolean("OPENVIDU_MEDIASOUP_SINGLE_PEER_CONNECTION");
+			Assertions.assertEquals(expectV0, v0,
 					"Signal path of testapp instance " + instance + " with the " + engine + " engine");
 		}
 	}
@@ -4755,6 +4770,60 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		assertVideoResumesOnTopLayer(user, subscriberVideo, 0);
 
 		gracefullyLeaveParticipants(user, 2);
+	}
+
+	/**
+	 * subscriberDisabledVideoKeepsSubscriberBweTest with a Firefox subscriber on a
+	 * single peer connection. There the client makes every offer, so the header
+	 * extensions of the audio it receives, transport-cc among them, are the ones
+	 * Firefox offers and not the ones the server would: whatever they are, the
+	 * server's estimate must survive the audio alone. On mediasoup the single peer
+	 * connection needs openvidu.mediasoup.single_peer_connection (see
+	 * backupCodecSinglePeerConnectionTest). Without it Firefox joins with two peer
+	 * connections, where the test holds as well
+	 */
+	@Test
+	@DisplayName("Firefox single peer connection audio only keeps the subscriber bandwidth estimate")
+	void firefoxSinglePeerConnectionAudioOnlyKeepsSubscriberBweTest() throws Exception {
+		log.info("Firefox single peer connection audio only keeps the subscriber bandwidth estimate");
+		Future<OpenViduTestappUser> firefoxSetup = setupBrowserInBackground("firefox");
+		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		this.addPublisher(chromeUser, false, true, false, false, true, true, null, null, null);
+		this.connectInstance(chromeUser, 0);
+
+		OpenViduTestappUser firefoxUser = firefoxSetup.get();
+		this.addFirefoxSubscriber(firefoxUser, false);
+		this.enableSinglePeerConnection(firefoxUser, 0);
+		this.connectInstance(firefoxUser, 0);
+		firefoxUser.getEventManager().waitUntilEventReaches("trackSubscribed", "RoomEvent", 2);
+		this.assertSignalPathOfEngine(firefoxUser, 0);
+
+		WebElement subscriberVideo = firefoxUser.getDriver()
+				.findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
+		this.waitUntilSubscriberFramesDecodedIncrease(firefoxUser, subscriberVideo);
+		this.waitUntilSubscriberFrameWidthIs(firefoxUser, subscriberVideo, CAMERA_TOP_LAYER_WIDTH);
+		Thread.sleep(5000);
+
+		// The subscriber disables the video: only the audio is left on its connection
+		firefoxUser.getDriver().findElement(By.cssSelector("#openvidu-instance-0 .toggle-video-enabled"))
+				.sendKeys(Keys.ENTER);
+		Thread.sleep(1000);
+		final long framesDecodedPaused = this
+				.getLayerCounter(this.getSubscriberVideoLayer(firefoxUser, subscriberVideo), "framesDecoded");
+		Assertions.assertTrue(isStatPresent(framesDecodedPaused), "framesDecoded is not reported");
+		Thread.sleep(VIDEO_PAUSE_MILLIS);
+		Assertions.assertEquals(framesDecodedPaused,
+				this.getLayerCounter(this.getSubscriberVideoLayer(firefoxUser, subscriberVideo), "framesDecoded"),
+				"Frames were decoded while the video was paused");
+
+		// The subscriber enables the video again
+		firefoxUser.getDriver().findElement(By.cssSelector("#openvidu-instance-0 .toggle-video-enabled"))
+				.sendKeys(Keys.ENTER);
+
+		assertVideoResumesOnTopLayer(firefoxUser, subscriberVideo, framesDecodedPaused);
+
+		gracefullyLeaveParticipants(firefoxUser, 1);
+		gracefullyLeaveParticipants(chromeUser, 1);
 	}
 
 	@Test
