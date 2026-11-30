@@ -74,6 +74,12 @@ import {
   removeAllManagedListeners,
 } from 'src/app/utils/event-listener-utils';
 
+// The testapp turns off livekit-client's default singlePeerConnection, unless it is opened with
+// ?singlePeerConnection=true (read here, before the router rewrites the URL), so that the e2e
+// tests can run with a single peer connection in every instance.
+const SINGLE_PEER_CONNECTION_DEFAULT =
+  new URLSearchParams(window.location.search).get('singlePeerConnection') === 'true';
+
 @Component({
   selector: 'app-openvidu-instance',
   templateUrl: './openvidu-instance.component.html',
@@ -130,7 +136,7 @@ export class OpenviduInstanceComponent {
       // which the e2e tests rely on when asserting received layer widths.
       degradationPreference: 'maintain-resolution',
     },
-    singlePeerConnection: false
+    singlePeerConnection: SINGLE_PEER_CONNECTION_DEFAULT
   };
   // Emulate a client that cannot decode AV1 or VP9 (see rejectCodecsInSubscriberOffers)
   subscriberRejectsAV1 = false;
@@ -1660,15 +1666,29 @@ export class OpenviduInstanceComponent {
   /**
    * Emulates a client that cannot decode the codecs and that no client configuration rule of the
    * server describes (a native client built without those decoders): every offer the subscriber
-   * receives has the codecs renamed, so the browser answers as one lacking them would. Counts the
-   * offers renamed in window['rejectedCodecOffers_<index>'].
+   * receives has the codecs renamed, so the browser answers as one lacking them would. With a
+   * single peer connection the client makes the offers, so the codecs are left out of every video
+   * m-section it offers to receive on instead. Counts the offers renamed, or those m-sections, in
+   * window['rejectedCodecOffers_<index>'].
    */
   private rejectCodecsInSubscriberOffers(codecs: string[]) {
     const counter = 'rejectedCodecOffers_' + this.index;
     (window as any)[counter] = 0;
     const rtpmap = new RegExp('^(a=rtpmap:\\d+ )(' + codecs.join('|') + ')/', 'gim');
-    this.room!.engine.on('transportsCreated' as any, (_publisher: PCTransport, subscriber?: PCTransport) => {
+    this.room!.engine.on('transportsCreated' as any, (publisher: PCTransport, subscriber?: PCTransport) => {
       if (!subscriber) {
+        const rejected = new RegExp('^video/(' + codecs.join('|') + ')$', 'i');
+        const pc = (publisher as any)._pc as RTCPeerConnection;
+        const addTransceiver = pc.addTransceiver.bind(pc);
+        pc.addTransceiver = (trackOrKind: MediaStreamTrack | string, init?: RTCRtpTransceiverInit) => {
+          const transceiver = addTransceiver(trackOrKind, init);
+          if (trackOrKind === 'video' && init?.direction === 'recvonly') {
+            const receivable = RTCRtpReceiver.getCapabilities('video')!.codecs;
+            transceiver.setCodecPreferences(receivable.filter((codec) => !rejected.test(codec.mimeType)));
+            (window as any)[counter]++;
+          }
+          return transceiver;
+        };
         return;
       }
       const setRemoteDescription = subscriber.setRemoteDescription.bind(subscriber);
