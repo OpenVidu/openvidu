@@ -1,0 +1,140 @@
+name: Renovate
+
+# Renovate looks for new versions every 3 days and opens or updates its pull requests
+# (configuration in .github/renovate.json5) against master, v2compatibility and the
+# release line. It runs again whenever CI passes on one of its branches, so that a green
+# pull request it merges by itself is merged right away instead of waiting up to 3 days
+# for the next scheduled run.
+#
+# Requires the RENOVATE_TOKEN secret: a fine-grained personal access token for this
+# repository with read and write access to Contents, Pull requests, Issues, Workflows and
+# Commit statuses (Metadata read is always included). The default GITHUB_TOKEN is not
+# enough: it cannot change workflow files, and pushes and merges made with it do not
+# trigger CI. Without the secret the run ends with a notice and does nothing.
+#
+# Slack (optional): the SLACK_WEBHOOK secret and the SLACK_CHANNEL, SLACK_USERNAME and
+# SLACK_AVATAR variables. Without the secret no notice is posted.
+on:
+  schedule:
+    # Days 1, 4, 7... of the month, 07:00 UTC.
+    - cron: "0 7 */3 * *"
+  workflow_run:
+    # The checks of Renovate's pull requests: the ones of master and of the release line
+    # run on pull_request, the build of the v2compatibility clients on push.
+    workflows:
+      - OpenVidu Dashboard CI
+      - OpenVidu integration tests
+      - openvidu-components-angular E2E
+      - v2compatibility clients build
+    types: [completed]
+    branches: ["renovate/**"]
+  workflow_dispatch:
+    inputs:
+      dryRun:
+        description: "Dry run (log only, open no pull requests)"
+        type: boolean
+        default: false
+      logLevel:
+        description: "Renovate log level"
+        type: choice
+        options: ["info", "debug"]
+        default: "info"
+
+permissions:
+  contents: read
+  # To list the pull requests Renovate merged in the run, for Slack.
+  pull-requests: read
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    # After CI, only for green runs on a branch of this repository.
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository
+      )
+    runs-on: ubuntu-latest
+    env:
+      # `secrets` is not readable from `if:`; the steps check them through env.
+      HAS_TOKEN: ${{ secrets.RENOVATE_TOKEN != '' }}
+      SLACK_WEBHOOK: ${{ secrets.SLACK_WEBHOOK }}
+    steps:
+      - name: Renovate is not set up
+        if: env.HAS_TOKEN != 'true'
+        run: echo "::notice::The RENOVATE_TOKEN secret is not set, so Renovate does not run in this repository."
+
+      - name: Note the start of the run
+        if: env.HAS_TOKEN == 'true'
+        run: echo "RUN_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+
+      - name: Run Renovate
+        if: env.HAS_TOKEN == 'true'
+        uses: renovatebot/github-action@ebcbb513d07ead4d9c0c2139064301db05e84a3e # v46.3.15
+        with:
+          token: ${{ secrets.RENOVATE_TOKEN }}
+          # An exact version instead of the action's floating major image tag, since
+          # Renovate runs with write access to the repository. The shared preset keeps
+          # it up to date.
+          renovate-version: 44.262.2
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: required
+          # Docker Hub serves tag pages of 100 and answers page 11 of an anonymous
+          # request with 403, and Renovate then drops every release date of that image,
+          # so the 3-day minimum age would hold its updates forever. The first 10 pages
+          # hold the most recently pushed tags, the newest release among them.
+          RENOVATE_DOCKER_MAX_PAGES: "10"
+          RENOVATE_DRY_RUN: ${{ inputs.dryRun == true && 'full' || '' }}
+          LOG_LEVEL: ${{ inputs.logLevel || 'info' }}
+
+      # Renovate's pull requests merged during this run, one line each.
+      - name: List the pull requests Renovate merged
+        id: merged
+        if: env.HAS_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          merged=$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --limit 50 \
+            --search "merged:>=$RUN_START" --json number,title,url,baseRefName,headRefName \
+            --jq '.[] | select(.headRefName | startswith("renovate/"))
+                       | "- [\(.baseRefName)] \(.title) (#\(.number)): \(.url)"')
+          echo "$merged"
+          {
+            echo "list<<EOF"
+            echo "$merged"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Slack notification (Renovate merged)
+        if: env.HAS_TOKEN == 'true' && steps.merged.outputs.list != '' && env.SLACK_WEBHOOK != ''
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
+        env:
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
+          SLACK_USERNAME: ${{ vars.SLACK_USERNAME }}
+          SLACK_ICON: ${{ vars.SLACK_AVATAR }}
+          SLACK_COLOR: success
+          SLACK_TITLE: Renovate merged
+          SLACK_MESSAGE: |-
+            Renovate merged in ${{ github.repository }}:
+            ${{ steps.merged.outputs.list }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SLACK_FOOTER: ""
+
+      - name: Slack notification (Renovate failed)
+        if: failure() && env.SLACK_WEBHOOK != ''
+        uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
+        env:
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
+          SLACK_USERNAME: ${{ vars.SLACK_USERNAME }}
+          SLACK_ICON: ${{ vars.SLACK_AVATAR }}
+          SLACK_COLOR: failure
+          SLACK_TITLE: Renovate FAILED
+          SLACK_MESSAGE: |-
+            Renovate FAILED in ${{ github.repository }} (${{ github.event_name }}).
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SLACK_FOOTER: ""
