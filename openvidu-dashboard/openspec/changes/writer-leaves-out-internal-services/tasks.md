@@ -78,7 +78,7 @@ After the full verification.
 
 ## 5. Dashboard publish (orchestrator)
 
-- [ ] 5.1 Commit the change folder and the `CHANGELOG.md` line on `feat/dashboard-internal-participants`, push it and
+- [x] 5.1 Commit the change folder and the `CHANGELOG.md` line on `feat/dashboard-internal-participants`, push it and
       open its pull request to `OpenVidu/openvidu`, linking the writer pull request. Verify: the
       `openvidu-dashboard-ci.yml` run is green, `contract` job included.
 

@@ -5,7 +5,8 @@
   participant's join may create is recognized by `openvidu.internal` in its metadata at creation; lite track.
 - Writer pull request: https://github.com/OpenVidu/openvidu-livekit/pull/27 from `feat/analytics-internal-participants`
   (commit 15db4ac8) to `openvidu/main`; its `Test` workflow (run 46722538055) and CodeQL are green.
-- Dashboard publish (task 5.1) and the archive wait for the writer pull request to be merged.
+- Dashboard pull request: https://github.com/OpenVidu/openvidu/pull/1000; its CI (runs 46730580214 and 46730580806,
+  the `contract` job included) is green. The archive waits for the writer pull request to be merged.
 - End-to-end check (2026-12-01) on the local OpenVidu deployment with the server image built from 15db4ac8, writing to
   a separate database, driven by OpenVidu Meet's chat saver integration tests (real meetings, real chat saver) and a
   token join whose room configuration carries the mark: 9 + 21 standard sessions and their rooms written, no
