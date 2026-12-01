@@ -58,13 +58,7 @@ jobs:
     name: Safari E2E tests
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
-    # TEMPORARY, while choosing how the browsers reach the server's media ports
-    strategy:
-      fail-fast: false
-      matrix:
-        network: [vm, host]
     env:
-      NETWORK: ${{ matrix.network }}
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -81,19 +75,15 @@ jobs:
           mkdir -p ~/.docker/cli-plugins
           ln -sfn "$(brew --prefix)/opt/docker-compose/bin/docker-compose" ~/.docker/cli-plugins/docker-compose
           # QEMU, because the runner has no hardware virtualization for Colima's default driver
-          if [ "$NETWORK" = host ]; then
-            colima start --vm-type qemu --cpu 3 --memory 4 --disk 30 --port-forwarder grpc
-            MEDIA_IP=$(ipconfig getifaddr "$(route -n get default | awk '/interface/ {print $2}')")
-          else
-            colima start --vm-type qemu --cpu 3 --memory 4 --disk 30 --network-address
-            MEDIA_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
-          fi
-          [ -n "$MEDIA_IP" ] || { echo "No address for the media"; exit 1; }
-          echo "Media address ($NETWORK): $MEDIA_IP"
+          # With an address of its own, which the browsers reach directly for the media:
+          # Colima forwards the published TCP ports to localhost, not the UDP ones
+          colima start --vm-type qemu --cpu 3 --memory 4 --disk 30 --network-address
+          VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
+          [ -n "$VM_IP" ] || { echo "The Colima virtual machine has no address"; exit 1; }
           git clone -q --depth 1 -b development https://github.com/OpenVidu/openvidu-local-deployment.git "$RUNNER_TEMP/deployment"
           cd "$RUNNER_TEMP/deployment/pro"
-          # The address the server announces to the browsers for media
-          sed -i '' "s/^LAN_PRIVATE_IP=.*/LAN_PRIVATE_IP=$MEDIA_IP/" .env
+          # The address the server announces to the browsers for media: the virtual machine's
+          sed -i '' "s/^LAN_PRIVATE_IP=.*/LAN_PRIVATE_IP=$VM_IP/" .env
           sed -i '' "s/^\( *engine:\) .*/\1 $RTC_ENGINE/" livekit.yaml
           grep -q "^ *engine: $RTC_ENGINE\$" livekit.yaml
           docker compose up -d --quiet-pull caddy-proxy redis mongo openvidu
@@ -160,6 +150,32 @@ jobs:
           cat "$RUNNER_TEMP/deployment.log"
           [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
 
+      # The first time an application that is not Apple's reaches the local network, where the
+      # virtual machine is, macOS asks whether it may, in a dialog that stays over every window
+      # until somebody answers: Chrome would never connect its media, and Safari, which needs no
+      # permission, would get no click through. Chrome is opened on the virtual machine's
+      # address, and the dialog is answered, before the tests start. macOS remembers the answer.
+      - name: Allow Chrome to reach the local network
+        run: |
+          VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
+          open -na "Google Chrome" --args --no-first-run --no-default-browser-check --use-mock-keychain \
+            --user-data-dir="$RUNNER_TEMP/chrome-local-network" "http://$VM_IP:7880/"
+          allowed=false
+          for i in $(seq 1 30); do
+            if answer=$(osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1); then
+              allowed=true
+              break
+            fi
+            sleep 2
+          done
+          pkill -x "Google Chrome" || true
+          screencapture -x "$RUNNER_TEMP/local-network.png" || true
+          if [ "$allowed" != true ]; then
+            echo "The dialog was not answered. Last error: $answer"
+            exit 1
+          fi
+          echo "Chrome may reach the local network"
+
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
         run: |
@@ -179,8 +195,9 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openvidu-e2e-safari-tests-reports-${{ matrix.network }}
+          name: openvidu-e2e-safari-tests-reports
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
+            ${{ runner.temp }}/local-network.png
           if-no-files-found: ignore
