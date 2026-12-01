@@ -31,7 +31,7 @@ catalog:
   '@fission-ai/openspec': 2.2.0
   '@types/cookie-parser': 1.4.10
   '@types/express': 5.0.6
-  '@types/node': 26.6.7
+  '@types/node': 26.6.11
   '@types/supertest': 7.2.1
   ajv: 8.20.0
   angular-eslint: 22.8.0
@@ -39,8 +39,8 @@ catalog:
   cookie-parser: 1.4.7
   date-fns: 4.4.0
   echarts: 6.1.0
-  eslint: 10.15.0
-  eslint-config-prettier: 10.1.8
+  eslint: 10.16.0
+  eslint-config-prettier: 10.1.9
   express: 5.3.0
   express-rate-limit: 8.7.5
   globals: 17.14.0
@@ -58,11 +58,11 @@ catalog:
   tsx: 4.23.15
   typescript: 6.0.3
   typescript-eslint: 8.74.0
-  vitest: 5.1.1
+  vitest: 5.1.2
   winston: 3.19.0
   write-excel-file: 4.1.1
   zod: 4.6.7
-  zod-openapi: 6.0.2
+  zod-openapi: 6.0.3
 
 # Install scripts stay disabled: esbuild (pulled in by tsx and the Angular CLI) runs from its platform package; ssh2
 # and cpu-features (pulled in by testcontainers) only build optional native bindings and fall back to JavaScript; the
