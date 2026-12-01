@@ -74,12 +74,6 @@ import {
   removeAllManagedListeners,
 } from 'src/app/utils/event-listener-utils';
 
-// The testapp turns off livekit-client's default singlePeerConnection, unless it is opened with
-// ?singlePeerConnection=true (read here, before the router rewrites the URL), so that the e2e
-// tests can run with a single peer connection in every instance.
-const SINGLE_PEER_CONNECTION_DEFAULT =
-  new URLSearchParams(window.location.search).get('singlePeerConnection') === 'true';
-
 @Component({
   selector: 'app-openvidu-instance',
   templateUrl: './openvidu-instance.component.html',
@@ -136,7 +130,8 @@ export class OpenviduInstanceComponent {
       // which the e2e tests rely on when asserting received layer widths.
       degradationPreference: 'maintain-resolution',
     },
-    singlePeerConnection: SINGLE_PEER_CONNECTION_DEFAULT
+    // livekit-client's default. Untick it in the room options to join with two peer connections
+    singlePeerConnection: true
   };
   // Emulate a client that cannot decode AV1 or VP9 (see rejectCodecsInSubscriberOffers)
   subscriberRejectsAV1 = false;
