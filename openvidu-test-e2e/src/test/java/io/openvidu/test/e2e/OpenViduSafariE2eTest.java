@@ -1,6 +1,10 @@
 package io.openvidu.test.e2e;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -12,8 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.extension.TestExecutionExceptionHandler;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.OutputType;
+import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebElement;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
@@ -61,6 +69,16 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	private OpenViduTestappUser safari;
 	private OpenViduTestappUser chrome;
 
+	// These tests cannot be reproduced without a Mac: a failed one leaves pictures
+	// of the screen and of both pages, taken before the browsers are closed
+	private static final Path SCREENSHOTS_DIR = Path.of("target", "safari-screenshots").toAbsolutePath();
+
+	@RegisterExtension
+	final TestExecutionExceptionHandler screenshotsOfFailedTest = (context, throwable) -> {
+		this.saveScreenshots(context.getRequiredTestMethod().getName());
+		throw throwable;
+	};
+
 	@BeforeAll()
 	protected static void setupAll() throws Exception {
 		loadEnvironmentVariables();
@@ -69,6 +87,8 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	@BeforeEach()
 	protected void setupEach() {
+		safari = null;
+		chrome = null;
 		this.closeAllRooms(LK);
 	}
 
@@ -273,6 +293,30 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.waitUntilSubscriberDecodes(safari, 0, codec);
 		this.waitUntilRemoteAudioIsAudible(chrome, SAFARI);
 		this.waitUntilRemoteAudioIsAudible(safari, CHROME);
+	}
+
+	private void saveScreenshots(String test) {
+		try {
+			Files.createDirectories(SCREENSHOTS_DIR);
+			// The whole screen, with any dialog of the system or of a browser
+			new ProcessBuilder("screencapture", "-x", SCREENSHOTS_DIR.resolve(test + "-screen.png").toString())
+					.inheritIO().start().waitFor(15, TimeUnit.SECONDS);
+		} catch (Exception e) {
+			log.warn("Could not capture the screen: {}", e.getMessage());
+		}
+		for (OpenViduTestappUser user : Arrays.asList(safari, chrome)) {
+			if (user == null) {
+				continue;
+			}
+			final String browser = user == safari ? "safari" : "chrome";
+			try {
+				Files.write(SCREENSHOTS_DIR.resolve(test + "-" + browser + ".png"),
+						((TakesScreenshot) user.getDriver()).getScreenshotAs(OutputType.BYTES));
+			} catch (Exception e) {
+				log.warn("Could not take a screenshot of {}: {}", browser, e.getMessage());
+			}
+		}
+		log.info("Screenshots of the failed test {} saved in {}", test, SCREENSHOTS_DIR);
 	}
 
 	private void setMicrophoneEnabled(OpenViduTestappUser user, boolean enabled) {

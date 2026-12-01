@@ -3,6 +3,7 @@ package io.openvidu.test.browsers;
 import java.time.Duration;
 import java.util.Map;
 
+import org.openqa.selenium.SessionNotCreatedException;
 import org.openqa.selenium.safari.SafariDriver;
 import org.openqa.selenium.safari.SafariOptions;
 
@@ -28,10 +29,35 @@ public class SafariUser extends BrowserUser {
 				Map.of("DisableInsecureMediaCapture", true, "DisableICECandidateFiltering", true));
 
 		log.info("Using local web driver");
-		this.driver = new SafariDriver(options);
+		this.driver = newSafariDriver(options);
 
 		this.driver.manage().timeouts().scriptTimeout(Duration.ofSeconds(timeOfWaitInSeconds));
 		this.configureDriver(new org.openqa.selenium.Dimension(1920, 1080));
+	}
+
+	/**
+	 * Safari ends a session some time after its driver quits, and refuses a new
+	 * one until then: the session of the next test is retried for a while.
+	 */
+	private static SafariDriver newSafariDriver(SafariOptions options) {
+		final int attempts = 5;
+		for (int attempt = 1;; attempt++) {
+			try {
+				return new SafariDriver(options);
+			} catch (SessionNotCreatedException e) {
+				if (attempt == attempts) {
+					throw e;
+				}
+				log.warn("Safari refused a new WebDriver session (attempt {} of {}), retrying: {}", attempt, attempts,
+						e.getMessage().lines().findFirst().orElse(""));
+				try {
+					Thread.sleep(5000);
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw e;
+				}
+			}
+		}
 	}
 
 }
