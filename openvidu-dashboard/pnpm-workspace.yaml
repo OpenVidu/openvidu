@@ -9,29 +9,29 @@ packages:
 # Shared versions are declared once here and referenced as "catalog:" in each package.json, so every package (and
 # every workspace built on these packages) resolves the same version.
 catalog:
-  '@angular/build': 22.2.7
+  '@angular/build': 22.2.8
   '@angular/cdk': 22.2.7
-  '@angular/cli': 22.2.7
-  '@angular/common': 22.2.6
-  '@angular/compiler': 22.2.6
-  '@angular/compiler-cli': 22.2.6
-  '@angular/core': 22.2.6
-  '@angular/forms': 22.2.6
+  '@angular/cli': 22.2.8
+  '@angular/common': 22.2.7
+  '@angular/compiler': 22.2.7
+  '@angular/compiler-cli': 22.2.7
+  '@angular/core': 22.2.7
+  '@angular/forms': 22.2.7
   '@angular/material': 22.2.7
   '@angular/material-date-fns-adapter': 22.2.7
-  '@angular/platform-browser': 22.2.6
-  '@angular/router': 22.2.6
-  '@axe-core/playwright': 4.14.0
+  '@angular/platform-browser': 22.2.7
+  '@angular/router': 22.2.7
+  '@axe-core/playwright': 4.14.1
   '@date-fns/tz': 1.5.0
   '@eslint/js': 10.0.1
   '@fontsource-variable/inter': 5.3.0
   '@fontsource-variable/jetbrains-mono': 5.3.0
   '@material-symbols/svg-400': 0.49.0
   '@playwright/test': 1.65.1
-  '@fission-ai/openspec': 2.1.0
+  '@fission-ai/openspec': 2.1.1
   '@types/cookie-parser': 1.4.10
   '@types/express': 5.0.6
-  '@types/node': 26.6.6
+  '@types/node': 26.6.11
   '@types/supertest': 7.2.1
   ajv: 8.20.0
   angular-eslint: 22.7.0
@@ -40,29 +40,29 @@ catalog:
   date-fns: 4.4.0
   echarts: 6.1.0
   eslint: 10.15.0
-  eslint-config-prettier: 10.1.8
+  eslint-config-prettier: 10.1.9
   express: 5.3.0
-  express-rate-limit: 8.7.4
+  express-rate-limit: 8.7.5
   globals: 17.14.0
   inversify: 8.3.0
-  jose: 6.2.17
+  jose: 6.2.18
   jsdom: 31.0.1
-  mongodb: 7.9.0
+  mongodb: 7.9.1
   ng-packagr: 22.2.6
   ngx-echarts: 22.0.0
   prettier: 3.10.1
   rxjs: 7.8.2
   supertest: 7.3.2
-  testcontainers: 12.2.1
+  testcontainers: 12.2.2
   tslib: 2.9.1
   tsx: 4.23.15
   typescript: 6.0.3
   typescript-eslint: 8.73.0
-  vitest: 5.1.0
+  vitest: 5.1.2
   winston: 3.19.0
   write-excel-file: 4.1.1
   zod: 4.6.7
-  zod-openapi: 6.0.2
+  zod-openapi: 6.0.3
 
 # Install scripts stay disabled: esbuild (pulled in by tsx and the Angular CLI) runs from its platform package; ssh2
 # and cpu-features (pulled in by testcontainers) only build optional native bindings and fall back to JavaScript; the
