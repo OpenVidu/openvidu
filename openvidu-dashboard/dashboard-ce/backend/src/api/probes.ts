@@ -20,7 +20,8 @@ const readySchema = z
 /** MongoDB answers a ping within 2 s and the writer schema is not older than this dashboard reads. */
 export async function readiness(db: Db): Promise<{ ready: boolean; checks: ReadyChecks }> {
 	try {
-		await db.command({ ping: 1 }, { timeoutMS: READY_PING_TIMEOUT_MS });
+		// The driver ignores timeoutMS; an abort signal bounds the ping, server selection included.
+		await db.command({ ping: 1 }, { signal: AbortSignal.timeout(READY_PING_TIMEOUT_MS) });
 	} catch {
 		return { ready: false, checks: { mongo: 'error' } };
 	}
