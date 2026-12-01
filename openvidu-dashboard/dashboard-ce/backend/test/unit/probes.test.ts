@@ -1,8 +1,8 @@
-import type { Db } from 'mongodb';
+import type { Abortable, Db } from 'mongodb';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { registerProbes } from '../../src/api/probes.js';
+import { READY_PING_TIMEOUT_MS, readiness, registerProbes } from '../../src/api/probes.js';
 import { RouteRegistry } from '../../src/api/route-registry.js';
 import { createHttpApp } from '../../src/http/app.js';
 import { silentLogger } from '../support/silent-logger.js';
@@ -35,5 +35,28 @@ describe('probes without MongoDB', () => {
 	it('keeps liveness and the legacy health check up', async () => {
 		expect((await request(app).get('/api/v1/health')).body).toEqual({ status: 'ok', version: '3.10.0' });
 		expect((await request(app).get('/api/healthcheck')).status).toBe(200);
+	});
+});
+
+describe('readiness', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('gives up on a ping that does not answer within the timeout', async () => {
+		// A ping that only ends when its signal aborts, as the driver does with a MongoDB that never answers.
+		const hanging = {
+			command: (_command: unknown, options?: Abortable) =>
+				new Promise((_resolve, reject) => {
+					options?.signal?.addEventListener('abort', () => {
+						reject(new Error('aborted'));
+					});
+				})
+		} as unknown as Db;
+		const timeout = AbortSignal.timeout.bind(AbortSignal);
+		const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(10));
+
+		await expect(readiness(hanging)).resolves.toEqual({ ready: false, checks: { mongo: 'error' } });
+		expect(spy).toHaveBeenCalledWith(READY_PING_TIMEOUT_MS);
 	});
 });
