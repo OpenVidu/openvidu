@@ -1,6 +1,9 @@
 name: openvidu-components-angular E2E
 on:
   push:
+    # Renovate's branches are checked by v2compatibility-clients-build.yml
+    branches-ignore:
+      - 'renovate/**'
     paths:
       - 'openvidu-components-angular/**'
       - 'openvidu-browser/**'
