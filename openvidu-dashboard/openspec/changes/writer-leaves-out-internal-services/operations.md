@@ -6,3 +6,9 @@
 - Writer pull request: https://github.com/OpenVidu/openvidu-livekit/pull/27 from `feat/analytics-internal-participants`
   (commit 15db4ac8) to `openvidu/main`; its `Test` workflow (run 46722538055) and CodeQL are green.
 - Dashboard publish (task 5.1) and the archive wait for the writer pull request to be merged.
+- End-to-end check (2026-12-01) on the local OpenVidu deployment with the server image built from 15db4ac8, writing to
+  a separate database, driven by OpenVidu Meet's chat saver integration tests (real meetings, real chat saver) and a
+  token join whose room configuration carries the mark: 9 + 21 standard sessions and their rooms written, no
+  `meet.chatStore` document in any collection, no room with `features.agent`, the 2 rooms pre-created with the chat
+  saver's metadata and the room the marked join created left out, the control room created the same way without the
+  mark written. The deployment was restored to its image afterwards and the test database dropped.
