@@ -1290,9 +1290,15 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 	 */
 	protected void waitUntilRemoteAudioIsAudible(OpenViduTestappUser user, String remoteIdentity)
 			throws InterruptedException {
+		this.waitUntilRemoteAudioIsAudible(user, 0, remoteIdentity);
+	}
+
+	/** Same, for the given testapp instance. */
+	protected void waitUntilRemoteAudioIsAudible(OpenViduTestappUser user, int instance, String remoteIdentity)
+			throws InterruptedException {
 		// The inbound-rtp stats as JSON, or why there are none
 		final String script = "const done = arguments[arguments.length - 1];"
-				+ "const participant = window['room_0'].remoteParticipants.get(arguments[0]);"
+				+ "const participant = window['room_' + arguments[1]].remoteParticipants.get(arguments[0]);"
 				+ "const publication = participant && Array.from(participant.audioTrackPublications.values())[0];"
 				+ "const receiver = publication && publication.track && publication.track.receiver;"
 				+ "if (!receiver) { done('no audio track of ' + arguments[0]); return; }"
@@ -1308,7 +1314,7 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 		long windowStart = 0;
 		String last = "none";
 		while (System.currentTimeMillis() < deadline) {
-			last = String.valueOf(js.executeAsyncScript(script, remoteIdentity));
+			last = String.valueOf(js.executeAsyncScript(script, remoteIdentity, instance));
 			if (last.startsWith("{")) {
 				JsonObject stats = JsonParser.parseString(last).getAsJsonObject();
 				if (first == null) {

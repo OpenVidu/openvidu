@@ -1,17 +1,20 @@
-# The Safari tests of openvidu-test-e2e (OpenViduSafariE2eTest): openvidu-testapp in Safari
-# and in Chrome, in the same Room of an OpenVidu deployment.
+# The Safari tests of openvidu-test-e2e (OpenViduSafariE2eTest): two participants of
+# openvidu-testapp in Safari, in a Room of an OpenVidu deployment.
 #
 # Safari only exists on macOS and has no container image, so the job runs on a GitHub-hosted
-# macOS runner, with Safari and Chrome on the runner itself. The deployment is
+# macOS runner, with Safari on the runner itself. The deployment is
 # openvidu-local-deployment (pro, development branch), with the images it publishes: the tests
 # cover the nightly images, never the code of a pull request to the server. Its server runs in
 # evaluation mode, which is enough for these tests: at most 8 participants, and a Room is
 # closed 5 minutes after it is created.
 #
 # The macOS runners have no Docker and no hardware virtualization: Colima starts a Linux
-# virtual machine that QEMU emulates in software. It takes about 4 minutes to boot and the
-# server about 2 to start in it, so the deployment is started in the background while the
-# tests and the testapp are built. Only the services the tests need are started.
+# virtual machine that QEMU emulates in software. The deployment takes from 9 to 16 minutes
+# to answer in it, so it is started in the background while the tests and the testapp are
+# built. Only the services the tests need are started.
+#
+# Safari is the only browser: macOS asks in a dialog whether any other may reach the local
+# network, where the virtual machine is, and a workflow cannot answer it.
 #
 # Never print the logs of the deployment's containers here: this repository is public.
 name: OpenVidu E2E Safari tests
@@ -142,39 +145,14 @@ jobs:
 
       - name: Wait for the deployment
         run: |
-          for i in $(seq 1 180); do
+          # Up to 30 minutes: the emulated virtual machine took from 9 to 16 to be ready
+          for i in $(seq 1 360); do
             [ -f "$RUNNER_TEMP/deployment.exit" ] && break
             sleep 5
           done
           # Colima, Homebrew and Docker Compose only: no container writes here
           cat "$RUNNER_TEMP/deployment.log"
           [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
-
-      # The first time an application that is not Apple's reaches the local network, where the
-      # virtual machine is, macOS asks whether it may, in a dialog that stays over every window
-      # until somebody answers: Chrome would never connect its media, and Safari, which needs no
-      # permission, would get no click through. Chrome is opened on the virtual machine's
-      # address, and the dialog is answered, before the tests start. macOS remembers the answer.
-      - name: Allow Chrome to reach the local network
-        run: |
-          VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
-          open -na "Google Chrome" --args --no-first-run --no-default-browser-check --use-mock-keychain \
-            --user-data-dir="$RUNNER_TEMP/chrome-local-network" "http://$VM_IP:7880/"
-          allowed=false
-          for i in $(seq 1 30); do
-            if answer=$(osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' 2>&1); then
-              allowed=true
-              break
-            fi
-            sleep 2
-          done
-          pkill -x "Google Chrome" || true
-          screencapture -x "$RUNNER_TEMP/local-network.png" || true
-          if [ "$allowed" != true ]; then
-            echo "The dialog was not answered. Last error: $answer"
-            exit 1
-          fi
-          echo "Chrome may reach the local network"
 
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
@@ -199,5 +177,4 @@ jobs:
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
-            ${{ runner.temp }}/local-network.png
           if-no-files-found: ignore
