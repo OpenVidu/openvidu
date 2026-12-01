@@ -1,7 +1,7 @@
-# Merge gate for the Dependabot pull requests that bump the LiveKit SDKs of the
+# Merge gate for Renovate's pull requests that bump the LiveKit SDKs of the
 # server SDK publishers (openvidu-test-e2e/src/test/resources/*-publisher) and the
-# images they run in (sdk-publishers.Dockerfile there), group "livekit-server-sdks"
-# in .github/dependabot.yml.
+# images they run in (sdk-publishers.Dockerfile there), group "livekit server SDKs"
+# in .github/renovate.json5.
 #
 # The job dispatches the workflow "OpenVidu Pro E2E server SDK tests" of the
 # private repository OpenVidu/openvidu-pro against the pull request's head commit
@@ -13,9 +13,9 @@
 # per engine would report a single unexpanded check name when skipped, never the
 # per-engine names a ruleset would require.
 #
-# Runs triggered by Dependabot only get Dependabot secrets: the token must be a
-# Dependabot secret of this repository, able to run and read the workflows of
-# OpenVidu/openvidu-pro (fine-grained: "Actions: Read and write" on that repository).
+# The token is the OPENVIDU_PRO_E2E_DISPATCH_TOKEN secret of this repository, able to
+# run and read the workflows of OpenVidu/openvidu-pro (fine-grained: "Actions: Read and
+# write" on that repository).
 name: OpenVidu Pro E2E server SDK tests gate
 on:
   pull_request:
@@ -33,7 +33,7 @@ concurrency:
 jobs:
   server-sdk-e2e:
     name: OpenVidu Pro E2E server SDK tests
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # The OpenVidu Pro job may take 4 hours, plus the wait for its self-hosted runner
     timeout-minutes: 360
@@ -66,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Dependabot secret OPENVIDU_PRO_E2E_DISPATCH_TOKEN is not set in $GITHUB_REPOSITORY"
+            echo "::error::The secret OPENVIDU_PRO_E2E_DISPATCH_TOKEN is not set in $GITHUB_REPOSITORY"
             exit 1
           fi
           # Written on exit, so that a run already dispatched is cancelled by the
