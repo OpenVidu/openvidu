@@ -87,6 +87,7 @@ import io.openvidu.test.browsers.utils.Ffmpeg;
 import livekit.LivekitIngress.IngressInfo;
 import livekit.LivekitIngress.IngressState;
 import livekit.LivekitModels.ConnectionQuality;
+import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.SimulcastCodecInfo;
 import livekit.LivekitModels.TrackInfo;
 import okhttp3.Request;
@@ -184,6 +185,170 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Assertions.assertTrue(assertAllElementsHaveTracks(user, "audio.remote", true, false),
 				"HTMLAudioElements were expected to have only one audio track");
 		gracefullyLeaveParticipants(user, 2);
+	}
+
+	/**
+	 * The testapp joins with a single peer connection, livekit-client's default,
+	 * so every other test of this class runs that way with both engines. This one
+	 * keeps two peer connections covered. Every participant unticks
+	 * singlePeerConnection, which makes livekit-client join through /rtc with a
+	 * publisher and a subscriber peer connection, as the clients that do not know
+	 * /rtc/v1 do, and the test goes through the most common operations: audio and
+	 * video both ways between two Chrome participants and towards a Firefox one,
+	 * data messages, muting, a subscriber that disables a video, simulcast layers,
+	 * a subscription toggled, a camera unpublished and published again, a screen
+	 * share, a reconnection and the server API
+	 */
+	@Test
+	@DisplayName("Two peer connections")
+	void twoPeerConnectionsTest() throws Exception {
+		log.info("Two peer connections");
+		Future<OpenViduTestappUser> firefoxSetup = setupBrowserInBackground("firefox");
+		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		final JavascriptExecutor chromeJs = (JavascriptExecutor) chromeUser.getDriver();
+
+		// TestParticipant0 publishes its microphone and its camera in HD with simulcast,
+		// TestParticipant1 its microphone and its camera without simulcast, and each
+		// subscribes to the other, without dynacast or adaptive stream
+		this.addPublisher(chromeUser, true, true, false, false, true, true, 1920, 1080, null);
+		this.disableSinglePeerConnection(chromeUser, 0);
+		this.addPublisher(chromeUser, true, false, false, false, true, true, null, null, null);
+		this.disableSinglePeerConnection(chromeUser, 1);
+		chromeUser.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		chromeUser.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertPeerConnections(chromeUser, 0, false);
+		this.assertPeerConnections(chromeUser, 1, false);
+
+		// A Firefox participant subscribes to both
+		OpenViduTestappUser firefoxUser = firefoxSetup.get();
+		final int firefox = this.addFirefoxSubscriber(firefoxUser, false);
+		this.disableSinglePeerConnection(firefoxUser, firefox);
+		this.connectInstance(firefoxUser, firefox);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackSubscribed", "ParticipantEvent", 4);
+		this.assertPeerConnections(firefoxUser, firefox, false);
+
+		// Audio and video both ways
+		final By remoteVideosOf0 = By.cssSelector("#openvidu-instance-0 video.remote");
+		final By remoteVideosOf1 = By.cssSelector("#openvidu-instance-1 video.remote");
+		this.waitUntilSubscriberFramesDecodedIncrease(chromeUser, chromeUser.getDriver().findElement(remoteVideosOf0));
+		this.waitUntilSubscriberFramesDecodedIncrease(chromeUser, chromeUser.getDriver().findElement(remoteVideosOf1));
+		this.waitUntilSubscriberDecodes(firefoxUser, firefox, "video/VP8", 0);
+		this.waitUntilSubscriberDecodes(firefoxUser, firefox, "video/VP8", 1);
+		Assertions.assertTrue(assertAllElementsHaveTracks(chromeUser, "audio.remote", true, false),
+				"The remote audio elements of Chrome were expected to have one audio track each");
+		Assertions.assertTrue(assertAllElementsHaveTracks(firefoxUser, "audio.remote", true, false),
+				"The remote audio elements of Firefox were expected to have one audio track each");
+
+		// Data messages: a reliable one from TestParticipant0 and a lossy one from
+		// TestParticipant1 reach the other two participants
+		this.waitAndClick(chromeUser, "#openvidu-instance-0 .message-reliable-btn");
+		chromeUser.getEventManager().waitUntilEventReaches(1, "dataReceived", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "dataReceived", "RoomEvent", 1);
+		this.waitAndClick(chromeUser, "#openvidu-instance-1 .message-lossy-btn");
+		chromeUser.getEventManager().waitUntilEventReaches(0, "dataReceived", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "dataReceived", "RoomEvent", 2);
+
+		// TestParticipant0 mutes and unmutes its camera, TestParticipant1 its microphone
+		final String localCameraOf0 = "#openvidu-instance-0 " + LOCAL_CAMERA_TRACK;
+		this.waitAndClick(chromeUser, localCameraOf0 + " .mute-unmute-video");
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackMuted", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackMuted", "RoomEvent", 1);
+		this.waitAndClick(chromeUser, localCameraOf0 + " .mute-unmute-video");
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackUnmuted", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackUnmuted", "RoomEvent", 1);
+		this.waitUntilSubscriberFramesDecodedIncrease(chromeUser, chromeUser.getDriver().findElement(remoteVideosOf1));
+		chromeJs.executeScript("window['room_1'].localParticipant.setMicrophoneEnabled(false);");
+		chromeUser.getEventManager().waitUntilEventReaches(0, "trackMuted", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackMuted", "RoomEvent", 2);
+		chromeJs.executeScript("window['room_1'].localParticipant.setMicrophoneEnabled(true);");
+		chromeUser.getEventManager().waitUntilEventReaches(0, "trackUnmuted", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackUnmuted", "RoomEvent", 2);
+
+		// TestParticipant1 disables the video it receives, and no more of it arrives
+		// until it enables it again
+		WebElement videoOf0In1 = chromeUser.getDriver().findElement(remoteVideosOf1);
+		this.waitAndClick(chromeUser, "#openvidu-instance-1 .toggle-video-enabled");
+		// The server applies it after a 100 ms debounce and the info dialog samples
+		// getStats asynchronously: let both settle before the reference value
+		Thread.sleep(1000);
+		long bytesReceived = this.getSubscriberVideoBytesReceived(chromeUser, videoOf0In1);
+		Thread.sleep(1250);
+		Assertions.assertEquals(bytesReceived, this.getSubscriberVideoBytesReceived(chromeUser, videoOf0In1),
+				"A disabled video kept arriving");
+		this.waitAndClick(chromeUser, "#close-dialog-btn");
+		Thread.sleep(300);
+		this.waitAndClick(chromeUser, "#openvidu-instance-1 .toggle-video-enabled");
+		this.waitUntilSubscriberBytesReceivedIncrease(chromeUser, videoOf0In1, bytesReceived);
+		this.waitUntilSubscriberFramesDecodedIncrease(chromeUser, videoOf0In1);
+
+		// TestParticipant1 asks for each simulcast layer of TestParticipant0's camera
+		WebElement cameraOf0 = chromeUser.getDriver().findElement(By.cssSelector("#openvidu-instance-0 video.local"));
+		Assertions.assertEquals(3, countNumberOfPublishedLayers(chromeUser, cameraOf0),
+				"Wrong number of published layers");
+		for (String rid : new String[] { "f", "h", "q" }) {
+			this.waitUntilPublisherLayerActive(chromeUser, cameraOf0, rid, true);
+		}
+		final int high = getPublisherVideoLayerAttribute(chromeUser, cameraOf0, "f", "frameWidth").getAsInt();
+		final int medium = getPublisherVideoLayerAttribute(chromeUser, cameraOf0, "h", "frameWidth").getAsInt();
+		final int low = getPublisherVideoLayerAttribute(chromeUser, cameraOf0, "q", "frameWidth").getAsInt();
+		this.waitUntilSubscriberFrameWidthIs(chromeUser, videoOf0In1, high);
+		this.selectSubscriberVideoQuality(chromeUser, "#openvidu-instance-1", "LOW");
+		this.waitUntilSubscriberFrameWidthIs(chromeUser, videoOf0In1, low);
+		this.selectSubscriberVideoQuality(chromeUser, "#openvidu-instance-1", "MEDIUM");
+		this.waitUntilSubscriberFrameWidthIs(chromeUser, videoOf0In1, medium);
+		this.selectSubscriberVideoQuality(chromeUser, "#openvidu-instance-1", "HIGH");
+		this.waitUntilSubscriberFrameWidthIs(chromeUser, videoOf0In1, high);
+		if (!chromeUser.getDriver().findElements(By.cssSelector("app-info-dialog")).isEmpty()) {
+			this.waitAndClick(chromeUser, "#close-dialog-btn");
+			Thread.sleep(300);
+		}
+
+		// TestParticipant1 unsubscribes from that video and subscribes to it again
+		this.waitAndClick(chromeUser, "#openvidu-instance-1 .toggle-video-subscribed");
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackUnsubscribed", "ParticipantEvent", 1);
+		this.waitAndClick(chromeUser, "#openvidu-instance-1 .toggle-video-subscribed");
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 3);
+		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/VP8");
+
+		// TestParticipant0 unpublishes its camera and publishes one again, a new track
+		this.unpublishCamera(chromeUser, 0, 1);
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackUnpublished", "RoomEvent", 1);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackUnpublished", "RoomEvent", 1);
+		this.publishCamera(chromeUser, 0, 3);
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 4);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackSubscribed", "ParticipantEvent", 5);
+		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/VP8");
+
+		// And shares its screen, a second video for the other two
+		this.waitAndClick(chromeUser, "#openvidu-instance-0 .add-screen-btn");
+		chromeUser.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 4);
+		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 5);
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "trackSubscribed", "ParticipantEvent", 6);
+		chromeUser.getWaiter().until(ExpectedConditions.numberOfElementsToBe(remoteVideosOf1, 2));
+		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/VP8", 0);
+		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/VP8", 1);
+
+		// TestParticipant1 loses its signal connection and resumes the session: both of
+		// its peer connections restart ICE, and media keeps flowing both ways
+		this.simulateScenario(chromeUser, 1, "signal-reconnect", 1);
+		this.assertPeerConnections(chromeUser, 1, false);
+		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/VP8", 0);
+		this.waitUntilSubscriberFramesDecodedIncrease(chromeUser, chromeUser.getDriver().findElement(remoteVideosOf0));
+
+		// The server API lists the three participants and removes the Firefox one
+		final String firefoxIdentity = "FIREFOX_SUBSCRIBER_" + firefox;
+		List<ParticipantInfo> participants = LK.listParticipants("TestRoom").execute().body();
+		Assertions.assertNotNull(participants, "Could not list the participants of TestRoom");
+		Assertions.assertEquals(List.of(firefoxIdentity, "TestParticipant0", "TestParticipant1"),
+				participants.stream().map(ParticipantInfo::getIdentity).sorted().toList(),
+				"Wrong participants in TestRoom");
+		LK.removeParticipant("TestRoom", firefoxIdentity).execute();
+		firefoxUser.getEventManager().waitUntilEventReaches(firefox, "disconnected", "RoomEvent", 1);
+		chromeUser.getEventManager().waitUntilEventReaches(0, "participantDisconnected", "RoomEvent", 1);
+		chromeUser.getEventManager().waitUntilEventReaches(1, "participantDisconnected", "RoomEvent", 1);
+
+		gracefullyLeaveParticipants(chromeUser, 2);
 	}
 
 	@Test
@@ -3711,13 +3876,10 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Every participant keeps livekit-client's default singlePeerConnection, which
-	 * the testapp turns off. On Pion they join through /rtc/v1 with a single peer
-	 * connection. On mediasoup the server answers /rtc/v1 with a 404 and
-	 * livekit-client joins again through /rtc with two peer connections, unless the
-	 * server has openvidu.mediasoup.single_peer_connection on (tell the test with
-	 * -DOPENVIDU_MEDIASOUP_SINGLE_PEER_CONNECTION=true). Either way, the backup
-	 * codec works as with the testapp's default
+	 * A backup codec on a single peer connection, which is how the testapp joins.
+	 * Checks as well that every participant did join that way, through /rtc/v1,
+	 * with both engines: a server that answered it with a 404 would leave the
+	 * whole class running with two peer connections without anything noticing
 	 */
 	@Test
 	@DisplayName("Backup codec single peer connection")
@@ -3726,9 +3888,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Future<OpenViduTestappUser> firefoxSetup = setupBrowserInBackground("firefox");
 		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
 		this.addBackupCodecPublisher(chromeUser, null, null, null);
-		this.enableSinglePeerConnection(chromeUser, 0);
 		this.addSubscriber(chromeUser, false);
-		this.enableSinglePeerConnection(chromeUser, 1);
 		chromeUser.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
 		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
 		this.assertBackupCodecTrackCodecs("vp8");
@@ -3736,15 +3896,14 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		OpenViduTestappUser firefoxUser = firefoxSetup.get();
 		this.addFirefoxSubscriber(firefoxUser, false);
-		this.enableSinglePeerConnection(firefoxUser, 0);
 		this.connectInstance(firefoxUser, 0);
 		firefoxUser.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 1);
 		this.waitUntilSubscriberDecodes(firefoxUser, 0, "video/VP8");
 		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/VP8");
 		this.waitUntilSubscriberSwitchesBackupCodecLayers(firefoxUser, 0);
-		this.assertSignalPathOfEngine(chromeUser, 0);
-		this.assertSignalPathOfEngine(chromeUser, 1);
-		this.assertSignalPathOfEngine(firefoxUser, 0);
+		this.assertPeerConnections(chromeUser, 0, true);
+		this.assertPeerConnections(chromeUser, 1, true);
+		this.assertPeerConnections(firefoxUser, 0, true);
 
 		gracefullyLeaveParticipants(firefoxUser, 1);
 		gracefullyLeaveParticipants(chromeUser, 2);
@@ -3936,42 +4095,42 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Turns on singlePeerConnection, livekit-client's default, in the instance. It
-	 * is already on when the testapp was opened with ?singlePeerConnection=true
+	 * Unticks singlePeerConnection in the room options of the instance, which is
+	 * not connected yet: it will join through /rtc, with a publisher and a
+	 * subscriber peer connection
 	 */
-	private void enableSinglePeerConnection(OpenViduTestappUser user, int instance) throws Exception {
+	private void disableSinglePeerConnection(OpenViduTestappUser user, int instance) throws Exception {
 		this.waitAndClick(user, "#room-options-btn-" + instance);
 		final WebElement checkbox = user.getWaiter()
 				.until(ExpectedConditions.presenceOfElementLocated(By.cssSelector("#room-singlePeerConnection input")));
-		if (!checkbox.isSelected()) {
+		if (checkbox.isSelected()) {
 			this.waitAndClick(user, "#room-singlePeerConnection");
 		}
+		Assertions.assertFalse(checkbox.isSelected(), "singlePeerConnection of testapp instance " + instance);
 		this.waitAndClick(user, "#close-dialog-btn");
 		Thread.sleep(300);
 	}
 
 	/**
-	 * The connected Room of the testapp instance joined through the signal path of
-	 * the engine given with -DOPENVIDU_RTC_ENGINE: /rtc/v1 (single peer connection)
-	 * on Pion, and on mediasoup with
-	 * -DOPENVIDU_MEDIASOUP_SINGLE_PEER_CONNECTION=true; /rtc (two peer connections)
-	 * on mediasoup otherwise
+	 * The connected Room of the testapp instance joined with a single peer
+	 * connection, through /rtc/v1, or with two, through /rtc. Both engines serve
+	 * /rtc/v1. A mediasoup server with openvidu.mediasoup.single_peer_connection
+	 * set to false answers it with a 404, and livekit-client then joins through
+	 * /rtc whatever its option says, which this takes as a failure
 	 */
-	private void assertSignalPathOfEngine(OpenViduTestappUser user, int instance) {
-		Assertions.assertEquals(Boolean.TRUE, ((JavascriptExecutor) user.getDriver())
-				.executeScript("return window['room_" + instance + "'].options.singlePeerConnection;"),
+	private void assertPeerConnections(OpenViduTestappUser user, int instance, boolean single) {
+		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
+		final String room = "window['room_" + instance + "']";
+		Assertions.assertEquals(single, js.executeScript("return " + room + ".options.singlePeerConnection;"),
 				"singlePeerConnection of testapp instance " + instance);
-		final boolean v0 = Boolean.TRUE.equals(((JavascriptExecutor) user.getDriver())
-				.executeScript("return window['room_" + instance + "'].engine.client.useV0SignalPath;"));
-		log.info("Testapp instance {} joined through {}", instance,
-				v0 ? "/rtc (two peer connections)" : "/rtc/v1 (single peer connection)");
-		final String engine = System.getProperty("OPENVIDU_RTC_ENGINE");
-		if (engine != null) {
-			final boolean expectV0 = "mediasoup".equals(engine)
-					&& !Boolean.getBoolean("OPENVIDU_MEDIASOUP_SINGLE_PEER_CONNECTION");
-			Assertions.assertEquals(expectV0, v0,
-					"Signal path of testapp instance " + instance + " with the " + engine + " engine");
-		}
+		final boolean v0 = Boolean.TRUE.equals(js.executeScript("return " + room + ".engine.client.useV0SignalPath;"));
+		final boolean subscriber = Boolean.TRUE
+				.equals(js.executeScript("return !!" + room + ".engine.pcManager.subscriber;"));
+		log.info("Testapp instance {} joined through {}, {} a subscriber peer connection", instance,
+				v0 ? "/rtc" : "/rtc/v1", subscriber ? "with" : "without");
+		Assertions.assertEquals(!single, v0, "Testapp instance " + instance + " joined through /rtc");
+		Assertions.assertEquals(!single, subscriber,
+				"Testapp instance " + instance + " has a subscriber peer connection");
 	}
 
 	/**
@@ -4777,10 +4936,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * single peer connection. There the client makes every offer, so the header
 	 * extensions of the audio it receives, transport-cc among them, are the ones
 	 * Firefox offers and not the ones the server would: whatever they are, the
-	 * server's estimate must survive the audio alone. On mediasoup the single peer
-	 * connection needs openvidu.mediasoup.single_peer_connection (see
-	 * backupCodecSinglePeerConnectionTest). Without it Firefox joins with two peer
-	 * connections, where the test holds as well
+	 * server's estimate must survive the audio alone
 	 */
 	@Test
 	@DisplayName("Firefox single peer connection audio only keeps the subscriber bandwidth estimate")
@@ -4793,10 +4949,9 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		OpenViduTestappUser firefoxUser = firefoxSetup.get();
 		this.addFirefoxSubscriber(firefoxUser, false);
-		this.enableSinglePeerConnection(firefoxUser, 0);
 		this.connectInstance(firefoxUser, 0);
 		firefoxUser.getEventManager().waitUntilEventReaches("trackSubscribed", "RoomEvent", 2);
-		this.assertSignalPathOfEngine(firefoxUser, 0);
+		this.assertPeerConnections(firefoxUser, 0, true);
 
 		WebElement subscriberVideo = firefoxUser.getDriver()
 				.findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
