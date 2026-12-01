@@ -74,6 +74,9 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	private OpenViduTestappUser safari;
 
+	// Whether a participant has already published in this run (see warmUpServer)
+	private static boolean serverWarmedUp = false;
+
 	@RegisterExtension
 	final TestExecutionExceptionHandler screenshotsOfFailedTest = (context, throwable) -> {
 		this.saveScreenshots(context.getRequiredTestMethod().getName());
@@ -87,9 +90,13 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	@BeforeEach()
-	protected void setupEach() {
+	protected void setupEach() throws Exception {
 		safari = null;
 		this.closeAllRooms(LK);
+		if (!serverWarmedUp) {
+			this.warmUpServer();
+			serverWarmedUp = true;
+		}
 	}
 
 	@AfterEach()
@@ -239,6 +246,40 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		this.leave(1);
 		this.leave(0);
+	}
+
+	/**
+	 * A participant joins and publishes, in a new Safari each time, until the
+	 * server lets it do so in a few seconds. The server of CI runs on an emulated
+	 * CPU, where it answers its API minutes before it can serve a participant at
+	 * its usual pace: without this, the first tests of a run joined too slowly or
+	 * lost their connection.
+	 */
+	private void warmUpServer() throws Exception {
+		final int attempts = 10;
+		for (int attempt = 1; attempt <= attempts; attempt++) {
+			final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("safari");
+			boolean published = false;
+			try {
+				this.addPublisher(user, true, true, false, false, true, true, null, null, null);
+				this.waitAndClick(user, instance(0) + " .connect-btn");
+				user.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2, 12, false);
+				published = true;
+			} catch (Exception e) {
+				log.info("Warm-up {} of {}: the participant did not publish in time", attempt, attempts);
+			} finally {
+				this.testappUsers.remove(user);
+				this.browserUsers.remove(user.getBrowserUser());
+				user.dispose();
+				this.closeAllRooms(LK);
+			}
+			if (published) {
+				log.info("Warm-up {} of {}: the participant published", attempt, attempts);
+				return;
+			}
+			Thread.sleep(15000);
+		}
+		log.warn("No participant published in time during the warm-up: the tests run anyway");
 	}
 
 	private static String instance(int index) {

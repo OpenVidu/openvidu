@@ -9,7 +9,7 @@
 # closed 5 minutes after it is created.
 #
 # The macOS runners have no Docker and no hardware virtualization: Colima starts a Linux
-# virtual machine that QEMU emulates in software. The deployment takes from 9 to 16 minutes
+# virtual machine that QEMU emulates in software. The deployment takes from 9 to 28 minutes
 # to answer in it, so it is started in the background while the tests and the testapp are
 # built. Only the services the tests need are started.
 #
@@ -60,9 +60,15 @@ jobs:
   safari-e2e:
     name: Safari E2E tests
     runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 60
+    timeout-minutes: 90
+    # TEMPORARY: both engines, until the nightly image of the server serves a single peer
+    # connection with mediasoup
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [mediasoup, pion]
     env:
-      RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
+      RTC_ENGINE: ${{ matrix.engine }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -74,7 +80,7 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/start-deployment.sh" <<'EOF'
           set -euo pipefail
-          brew install colima docker docker-compose qemu lima-additional-guestagents
+          brew install colima docker docker-compose qemu lima-additional-guestagents yq
           mkdir -p ~/.docker/cli-plugins
           ln -sfn "$(brew --prefix)/opt/docker-compose/bin/docker-compose" ~/.docker/cli-plugins/docker-compose
           # QEMU, because the runner has no hardware virtualization for Colima's default driver
@@ -87,9 +93,10 @@ jobs:
           cd "$RUNNER_TEMP/deployment/pro"
           # The address the server announces to the browsers for media: the virtual machine's
           sed -i '' "s/^LAN_PRIVATE_IP=.*/LAN_PRIVATE_IP=$VM_IP/" .env
-          sed -i '' "s/^\( *engine:\) .*/\1 $RTC_ENGINE/" livekit.yaml
-          grep -q "^ *engine: $RTC_ENGINE\$" livekit.yaml
-          docker compose up -d --quiet-pull caddy-proxy redis mongo openvidu
+          # Without analytics, so without MongoDB: one image less to pull and one service less
+          # to emulate. --no-deps, because the server's service depends on it
+          yq e -i '.openvidu.rtc.engine = strenv(RTC_ENGINE) | .openvidu.analytics.enabled = false' livekit.yaml
+          docker compose up -d --quiet-pull --no-deps caddy-proxy redis openvidu
           for i in $(seq 1 100); do
             code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
             if [ "$code" = 401 ]; then
@@ -145,8 +152,8 @@ jobs:
 
       - name: Wait for the deployment
         run: |
-          # Up to 30 minutes: the emulated virtual machine took from 9 to 16 to be ready
-          for i in $(seq 1 360); do
+          # Up to 45 minutes: the emulated virtual machine took from 9 to 28 to be ready
+          for i in $(seq 1 540); do
             [ -f "$RUNNER_TEMP/deployment.exit" ] && break
             sleep 5
           done
@@ -173,7 +180,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openvidu-e2e-safari-tests-reports
+          name: openvidu-e2e-safari-tests-reports-${{ matrix.engine }}
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
