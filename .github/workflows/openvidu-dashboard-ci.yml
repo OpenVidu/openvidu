@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - master
+      - 'release/**'
     paths:
       - 'openvidu-dashboard/**'
       - '.github/workflows/openvidu-dashboard-ci.yml'
   pull_request:
     branches:
       - master
+      - 'release/**'
     paths:
       - 'openvidu-dashboard/**'
       - '.github/workflows/openvidu-dashboard-ci.yml'
