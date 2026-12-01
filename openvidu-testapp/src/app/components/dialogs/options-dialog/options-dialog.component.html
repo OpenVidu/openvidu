@@ -14,8 +14,8 @@
         <mat-checkbox id="room-webAudioMix" [(ngModel)]="roomOptions.webAudioMix">webAudioMix</mat-checkbox>
         <mat-checkbox id="room-forceRelay" [(ngModel)]="forceRelay">Force relay candidates</mat-checkbox>
         <mat-checkbox id="room-singlePeerConnection" [(ngModel)]="roomOptions.singlePeerConnection">singlePeerConnection</mat-checkbox>
-        <mat-checkbox id="room-subscriberRejectsAV1" [(ngModel)]="subscriberRejectsAV1" title="Renames AV1 in the offers the subscriber receives, so the browser answers as one that cannot decode AV1">Subscriber rejects AV1</mat-checkbox>
-        <mat-checkbox id="room-subscriberRejectsVP9" [(ngModel)]="subscriberRejectsVP9" title="Renames VP9 in the offers the subscriber receives, so the browser answers as one that cannot decode VP9">Subscriber rejects VP9</mat-checkbox>
+        <mat-checkbox id="room-subscriberRejectsAV1" [(ngModel)]="subscriberRejectsAV1" title="Renames AV1 in the offers the subscriber receives, or leaves it out of those it makes with a single peer connection, as a browser that cannot decode AV1">Subscriber rejects AV1</mat-checkbox>
+        <mat-checkbox id="room-subscriberRejectsVP9" [(ngModel)]="subscriberRejectsVP9" title="Renames VP9 in the offers the subscriber receives, or leaves it out of those it makes with a single peer connection, as a browser that cannot decode VP9">Subscriber rejects VP9</mat-checkbox>
       </div>
     }
     @if (createLocalTracksOptions) {
