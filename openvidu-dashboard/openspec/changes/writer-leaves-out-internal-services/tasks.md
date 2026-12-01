@@ -72,7 +72,7 @@ No file under `pkg/` or `cmd/` changes. Decisions are those of `design.md`.
 
 After the full verification.
 
-- [ ] 4.1 Commit the writer changes on `feat/analytics-internal-participants`, push the branch and open a pull request
+- [x] 4.1 Commit the writer changes on `feat/analytics-internal-participants`, push the branch and open a pull request
       to `openvidu/main` of `OpenVidu/openvidu-livekit` (never push to `openvidu/main`). Verify: the `Test` workflow
       run of the pull request (`buildtest.yaml`, analytics integration tests included) is green.
 
