@@ -12,8 +12,9 @@ name: Renovate
 # enough: it cannot change workflow files, and pushes and merges made with it do not
 # trigger CI. Without the secret the run ends with a notice and does nothing.
 #
-# Slack (optional): the SLACK_WEBHOOK secret and the SLACK_CHANNEL, SLACK_USERNAME and
-# SLACK_AVATAR variables. Without the secret no notice is posted.
+# Slack (optional): the SLACK_WEBHOOK, SLACK_CHANNEL, SLACK_USERNAME and SLACK_AVATAR
+# secrets. They are secrets and not variables because the logs of this repository are
+# public. Without SLACK_WEBHOOK no notice is posted.
 on:
   schedule:
     # Days 1, 4, 7... of the month, 07:00 UTC.
@@ -114,9 +115,9 @@ jobs:
         if: env.HAS_TOKEN == 'true' && steps.merged.outputs.list != '' && env.SLACK_WEBHOOK != ''
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
-          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
-          SLACK_USERNAME: ${{ vars.SLACK_USERNAME }}
-          SLACK_ICON: ${{ vars.SLACK_AVATAR }}
+          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
+          SLACK_USERNAME: ${{ secrets.SLACK_USERNAME }}
+          SLACK_ICON: ${{ secrets.SLACK_AVATAR }}
           SLACK_COLOR: success
           SLACK_TITLE: Renovate merged
           SLACK_MESSAGE: |-
@@ -129,9 +130,9 @@ jobs:
         if: failure() && env.SLACK_WEBHOOK != ''
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1
         env:
-          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL }}
-          SLACK_USERNAME: ${{ vars.SLACK_USERNAME }}
-          SLACK_ICON: ${{ vars.SLACK_AVATAR }}
+          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
+          SLACK_USERNAME: ${{ secrets.SLACK_USERNAME }}
+          SLACK_ICON: ${{ secrets.SLACK_AVATAR }}
           SLACK_COLOR: failure
           SLACK_TITLE: Renovate FAILED
           SLACK_MESSAGE: |-
