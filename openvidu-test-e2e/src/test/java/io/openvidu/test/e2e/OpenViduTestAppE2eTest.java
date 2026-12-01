@@ -4095,45 +4095,6 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Unticks singlePeerConnection in the room options of the instance, which is
-	 * not connected yet: it will join through /rtc, with a publisher and a
-	 * subscriber peer connection
-	 */
-	private void disableSinglePeerConnection(OpenViduTestappUser user, int instance) throws Exception {
-		this.waitAndClick(user, "#room-options-btn-" + instance);
-		final WebElement checkbox = user.getWaiter()
-				.until(ExpectedConditions.presenceOfElementLocated(By.cssSelector("#room-singlePeerConnection input")));
-		if (checkbox.isSelected()) {
-			this.waitAndClick(user, "#room-singlePeerConnection");
-		}
-		Assertions.assertFalse(checkbox.isSelected(), "singlePeerConnection of testapp instance " + instance);
-		this.waitAndClick(user, "#close-dialog-btn");
-		Thread.sleep(300);
-	}
-
-	/**
-	 * The connected Room of the testapp instance joined with a single peer
-	 * connection, through /rtc/v1, or with two, through /rtc. Both engines serve
-	 * /rtc/v1. A mediasoup server with openvidu.mediasoup.single_peer_connection
-	 * set to false answers it with a 404, and livekit-client then joins through
-	 * /rtc whatever its option says, which this takes as a failure
-	 */
-	private void assertPeerConnections(OpenViduTestappUser user, int instance, boolean single) {
-		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
-		final String room = "window['room_" + instance + "']";
-		Assertions.assertEquals(single, js.executeScript("return " + room + ".options.singlePeerConnection;"),
-				"singlePeerConnection of testapp instance " + instance);
-		final boolean v0 = Boolean.TRUE.equals(js.executeScript("return " + room + ".engine.client.useV0SignalPath;"));
-		final boolean subscriber = Boolean.TRUE
-				.equals(js.executeScript("return !!" + room + ".engine.pcManager.subscriber;"));
-		log.info("Testapp instance {} joined through {}, {} a subscriber peer connection", instance,
-				v0 ? "/rtc" : "/rtc/v1", subscriber ? "with" : "without");
-		Assertions.assertEquals(!single, v0, "Testapp instance " + instance + " joined through /rtc");
-		Assertions.assertEquals(!single, subscriber,
-				"Testapp instance " + instance + " has a subscriber peer connection");
-	}
-
-	/**
 	 * The publisher, a Chrome subscriber and a Firefox subscriber of a backup codec
 	 * room, once every subscriber receives its codec: the Firefox one the VP8
 	 * backup, the Chrome one chromeCodec.
@@ -4265,18 +4226,6 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Runs room.simulateScenario(scenario) in the livekit-client Room of the
-	 * testapp instance and waits for its reconnected event of the given time
-	 */
-	private void simulateScenario(OpenViduTestappUser user, int instance, String scenario, int reconnection)
-			throws Exception {
-		log.info("Simulating scenario {} in the Room of testapp instance {}", scenario, instance);
-		((JavascriptExecutor) user.getDriver())
-				.executeScript("window['room_" + instance + "'].simulateScenario(arguments[0]);", scenario);
-		user.getEventManager().waitUntilEventReaches(instance, "reconnected", "RoomEvent", reconnection);
-	}
-
-	/**
 	 * Waits until the livekit-client Room of the testapp instance receives the
 	 * first video track of the given remote participant with the given codec, and
 	 * decodes it, reading the stats of the track from the client itself. After a
@@ -4361,91 +4310,6 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		}
 		Assertions.assertEquals(3, samples, "Frame width of the remote video never settled, last one: " + width);
 		return width;
-	}
-
-	/**
-	 * Waits until the remote video of the given testapp instance is received with
-	 * the given codec, and then until it is decoded. The video element is looked
-	 * up again on every attempt: a subscription can be renewed when its codec
-	 * changes, and then the testapp replaces the element.
-	 */
-	private void waitUntilSubscriberDecodes(OpenViduTestappUser user, int instance, String codec) throws Exception {
-		this.waitUntilSubscriberDecodes(user, instance, codec, 0);
-	}
-
-	/**
-	 * The subscriber PeerConnection of the testapp instance as its own getStats()
-	 * sees it: connection, ICE and DTLS states, the selected candidate pair, every
-	 * video inbound-rtp stream with its packet, frame and key frame request
-	 * counters, and each transceiver. When a subscriber shows no video it tells
-	 * nothing arriving at all from packets arriving that never decode. The info
-	 * dialog cannot: it lists a layer only once it is decoded
-	 */
-	private String subscriberConnectionDiagnostics(OpenViduTestappUser user, int instance) {
-		final String script = "const done = arguments[arguments.length - 1];"
-				+ "try {"
-				+ "  const pcManager = window['room_' + arguments[0]].localParticipant.engine.pcManager;"
-				+ "  const pc = (pcManager.subscriber || pcManager.publisher)._pc;"
-				+ "  pc.getStats().then(stats => {"
-				+ "    const out = { connectionState: pc.connectionState, iceConnectionState: pc.iceConnectionState,"
-				+ "      dtlsStates: [], selectedCandidatePair: null, video: [] };"
-				+ "    const codecs = {};"
-				+ "    stats.forEach(r => { if (r.type === 'codec') codecs[r.id] = r.mimeType; });"
-				+ "    stats.forEach(r => {"
-				+ "      if (r.type === 'transport') out.dtlsStates.push(r.dtlsState);"
-				+ "      if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) {"
-				+ "        out.selectedCandidatePair = { bytesReceived: r.bytesReceived, bytesSent: r.bytesSent };"
-				+ "      }"
-				+ "      if (r.type === 'inbound-rtp' && r.kind === 'video') {"
-				+ "        out.video.push({ ssrc: r.ssrc, mid: r.mid, codec: codecs[r.codecId], packetsReceived: r.packetsReceived,"
-				+ "          bytesReceived: r.bytesReceived, packetsLost: r.packetsLost, framesReceived: r.framesReceived,"
-				+ "          framesDecoded: r.framesDecoded, keyFramesDecoded: r.keyFramesDecoded, pliCount: r.pliCount,"
-				+ "          firCount: r.firCount, nackCount: r.nackCount });"
-				+ "      }"
-				+ "    });"
-				+ "    out.transceivers = pc.getTransceivers().map(t => t.mid + ' ' + t.currentDirection + ' '"
-				+ "      + (t.receiver.track ? t.receiver.track.kind + '/' + t.receiver.track.readyState : '-'));"
-				+ "    done(JSON.stringify(out));"
-				+ "  }, e => done('getStats failed: ' + e));"
-				+ "} catch (e) { done('diagnostics failed: ' + e); }";
-		try {
-			return String.valueOf(((JavascriptExecutor) user.getDriver()).executeAsyncScript(script, instance));
-		} catch (Exception e) {
-			return "diagnostics failed: " + e.getMessage();
-		}
-	}
-
-	/** Same, for the remote video at the given position in the instance. */
-	private void waitUntilSubscriberDecodes(OpenViduTestappUser user, int instance, String codec, int videoIndex)
-			throws Exception {
-		final By videos = By.cssSelector("#openvidu-instance-" + instance + " video.remote");
-		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
-		String received = null;
-		while (!codec.equals(received) && System.currentTimeMillis() < deadline) {
-			try {
-				received = this.getSubscriberVideoCodec(user, user.getDriver().findElements(videos).get(videoIndex));
-			} catch (Exception | AssertionError e) {
-				received = null;
-			}
-			if (!codec.equals(received)) {
-				Thread.sleep(500);
-			}
-		}
-		if (!codec.equals(received)) {
-			// Every remote video of the instance, to tell a stale element from missing media
-			List<String> all = new ArrayList<>();
-			for (WebElement element : user.getDriver().findElements(videos)) {
-				try {
-					all.add(element.getAttribute("id") + "=" + this.getSubscriberVideoCodec(user, element));
-				} catch (Exception | AssertionError e) {
-					all.add(element.getAttribute("id") + "=?");
-				}
-			}
-			Assertions.fail("Codec received by remote video " + videoIndex + " of testapp instance " + instance
-					+ ": expected " + codec + " but was " + received + ". Remote videos of the instance: " + all
-					+ ". Subscriber PeerConnection: " + this.subscriberConnectionDiagnostics(user, instance));
-		}
-		this.waitUntilSubscriberFramesDecodedIncrease(user, user.getDriver().findElements(videos).get(videoIndex));
 	}
 
 	@Test
