@@ -4,6 +4,13 @@ Newest release first; each release lists its changes against the previous one. S
 the empty ones: `Upgrade notes`, `Breaking changes`, `Deprecated`, `Added`, `Improved`, `Fixed` (what an
 administrator notices) and `Internal` (what they do not).
 
+## 3.11.0 (unreleased)
+
+### Improved
+
+- Internal services of OpenVidu products, such as the participant that saves the chat of OpenVidu Meet, no longer
+  appear as agents or rooms.
+
 ## 3.10.0 (unreleased)
 
 ### Upgrade notes
