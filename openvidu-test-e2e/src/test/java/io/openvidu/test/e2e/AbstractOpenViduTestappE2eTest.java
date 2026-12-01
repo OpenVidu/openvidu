@@ -26,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.TestWatcher;
 import org.openqa.selenium.By;
+import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.Keys;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.TimeoutException;
@@ -1137,6 +1138,203 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 			Assertions.fail("Timeout waiting for egress '" + egressId + "' to reach status '" + egressStatus + "'");
 		}
 		return egressObject;
+	}
+
+	// What a remote audio track must sustain in a browser to count as sound: a mean
+	// square of the audio level (the rate at which totalAudioEnergy grows) of an
+	// audible sound, which is 1e-4 for an RMS of 1% of full scale
+	protected static final double BROWSER_MIN_AUDIO_MEAN_SQUARE = 1e-4;
+
+	/**
+	 * Unticks singlePeerConnection in the room options of the instance, which is
+	 * not connected yet: it will join through /rtc, with a publisher and a
+	 * subscriber peer connection
+	 */
+	protected void disableSinglePeerConnection(OpenViduTestappUser user, int instance) throws Exception {
+		this.waitAndClick(user, "#room-options-btn-" + instance);
+		final WebElement checkbox = user.getWaiter()
+				.until(ExpectedConditions.presenceOfElementLocated(By.cssSelector("#room-singlePeerConnection input")));
+		if (checkbox.isSelected()) {
+			this.waitAndClick(user, "#room-singlePeerConnection");
+		}
+		Assertions.assertFalse(checkbox.isSelected(), "singlePeerConnection of testapp instance " + instance);
+		this.waitAndClick(user, "#close-dialog-btn");
+		Thread.sleep(300);
+	}
+
+	/**
+	 * The connected Room of the testapp instance joined with a single peer
+	 * connection, through /rtc/v1, or with two, through /rtc. Both engines serve
+	 * /rtc/v1. A mediasoup server with openvidu.mediasoup.single_peer_connection
+	 * set to false answers it with a 404, and livekit-client then joins through
+	 * /rtc whatever its option says, which this takes as a failure
+	 */
+	protected void assertPeerConnections(OpenViduTestappUser user, int instance, boolean single) {
+		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
+		final String room = "window['room_" + instance + "']";
+		Assertions.assertEquals(single, js.executeScript("return " + room + ".options.singlePeerConnection;"),
+				"singlePeerConnection of testapp instance " + instance);
+		final boolean v0 = Boolean.TRUE.equals(js.executeScript("return " + room + ".engine.client.useV0SignalPath;"));
+		final boolean subscriber = Boolean.TRUE
+				.equals(js.executeScript("return !!" + room + ".engine.pcManager.subscriber;"));
+		log.info("Testapp instance {} joined through {}, {} a subscriber peer connection", instance,
+				v0 ? "/rtc" : "/rtc/v1", subscriber ? "with" : "without");
+		Assertions.assertEquals(!single, v0, "Testapp instance " + instance + " joined through /rtc");
+		Assertions.assertEquals(!single, subscriber,
+				"Testapp instance " + instance + " has a subscriber peer connection");
+	}
+
+	/**
+	 * Runs room.simulateScenario(scenario) in the livekit-client Room of the
+	 * testapp instance and waits for its reconnected event of the given time
+	 */
+	protected void simulateScenario(OpenViduTestappUser user, int instance, String scenario, int reconnection)
+			throws Exception {
+		log.info("Simulating scenario {} in the Room of testapp instance {}", scenario, instance);
+		((JavascriptExecutor) user.getDriver())
+				.executeScript("window['room_" + instance + "'].simulateScenario(arguments[0]);", scenario);
+		user.getEventManager().waitUntilEventReaches(instance, "reconnected", "RoomEvent", reconnection);
+	}
+
+	/**
+	 * Waits until the remote video of the given testapp instance is received with
+	 * the given codec, and then until it is decoded. The video element is looked
+	 * up again on every attempt: a subscription can be renewed when its codec
+	 * changes, and then the testapp replaces the element.
+	 */
+	protected void waitUntilSubscriberDecodes(OpenViduTestappUser user, int instance, String codec) throws Exception {
+		this.waitUntilSubscriberDecodes(user, instance, codec, 0);
+	}
+
+	/**
+	 * The subscriber PeerConnection of the testapp instance as its own getStats()
+	 * sees it: connection, ICE and DTLS states, the selected candidate pair, every
+	 * video inbound-rtp stream with its packet, frame and key frame request
+	 * counters, and each transceiver. When a subscriber shows no video it tells
+	 * nothing arriving at all from packets arriving that never decode. The info
+	 * dialog cannot: it lists a layer only once it is decoded
+	 */
+	protected String subscriberConnectionDiagnostics(OpenViduTestappUser user, int instance) {
+		final String script = "const done = arguments[arguments.length - 1];"
+				+ "try {"
+				+ "  const pcManager = window['room_' + arguments[0]].localParticipant.engine.pcManager;"
+				+ "  const pc = (pcManager.subscriber || pcManager.publisher)._pc;"
+				+ "  pc.getStats().then(stats => {"
+				+ "    const out = { connectionState: pc.connectionState, iceConnectionState: pc.iceConnectionState,"
+				+ "      dtlsStates: [], selectedCandidatePair: null, video: [] };"
+				+ "    const codecs = {};"
+				+ "    stats.forEach(r => { if (r.type === 'codec') codecs[r.id] = r.mimeType; });"
+				+ "    stats.forEach(r => {"
+				+ "      if (r.type === 'transport') out.dtlsStates.push(r.dtlsState);"
+				+ "      if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) {"
+				+ "        out.selectedCandidatePair = { bytesReceived: r.bytesReceived, bytesSent: r.bytesSent };"
+				+ "      }"
+				+ "      if (r.type === 'inbound-rtp' && r.kind === 'video') {"
+				+ "        out.video.push({ ssrc: r.ssrc, mid: r.mid, codec: codecs[r.codecId], packetsReceived: r.packetsReceived,"
+				+ "          bytesReceived: r.bytesReceived, packetsLost: r.packetsLost, framesReceived: r.framesReceived,"
+				+ "          framesDecoded: r.framesDecoded, keyFramesDecoded: r.keyFramesDecoded, pliCount: r.pliCount,"
+				+ "          firCount: r.firCount, nackCount: r.nackCount });"
+				+ "      }"
+				+ "    });"
+				+ "    out.transceivers = pc.getTransceivers().map(t => t.mid + ' ' + t.currentDirection + ' '"
+				+ "      + (t.receiver.track ? t.receiver.track.kind + '/' + t.receiver.track.readyState : '-'));"
+				+ "    done(JSON.stringify(out));"
+				+ "  }, e => done('getStats failed: ' + e));"
+				+ "} catch (e) { done('diagnostics failed: ' + e); }";
+		try {
+			return String.valueOf(((JavascriptExecutor) user.getDriver()).executeAsyncScript(script, instance));
+		} catch (Exception e) {
+			return "diagnostics failed: " + e.getMessage();
+		}
+	}
+
+	/** Same, for the remote video at the given position in the instance. */
+	protected void waitUntilSubscriberDecodes(OpenViduTestappUser user, int instance, String codec, int videoIndex)
+			throws Exception {
+		final By videos = By.cssSelector("#openvidu-instance-" + instance + " video.remote");
+		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
+		String received = null;
+		while (!codec.equals(received) && System.currentTimeMillis() < deadline) {
+			try {
+				received = this.getSubscriberVideoCodec(user, user.getDriver().findElements(videos).get(videoIndex));
+			} catch (Exception | AssertionError e) {
+				received = null;
+			}
+			if (!codec.equals(received)) {
+				Thread.sleep(500);
+			}
+		}
+		if (!codec.equals(received)) {
+			// Every remote video of the instance, to tell a stale element from missing media
+			List<String> all = new ArrayList<>();
+			for (WebElement element : user.getDriver().findElements(videos)) {
+				try {
+					all.add(element.getAttribute("id") + "=" + this.getSubscriberVideoCodec(user, element));
+				} catch (Exception | AssertionError e) {
+					all.add(element.getAttribute("id") + "=?");
+				}
+			}
+			Assertions.fail("Codec received by remote video " + videoIndex + " of testapp instance " + instance
+					+ ": expected " + codec + " but was " + received + ". Remote videos of the instance: " + all
+					+ ". Subscriber PeerConnection: " + this.subscriberConnectionDiagnostics(user, instance));
+		}
+		this.waitUntilSubscriberFramesDecodedIncrease(user, user.getDriver().findElements(videos).get(videoIndex));
+	}
+
+	/**
+	 * Waits until the testapp (instance 0) plays the audio of the remote
+	 * participant: the inbound-rtp stats of that audio track keep receiving
+	 * packets, and their audio energy grows at the rate of an audible sound, not of
+	 * the comfort noise a silent microphone sends. Measured over a window of at
+	 * least MIN_FRAMES_DECODED_WINDOW_MILLIS.
+	 */
+	protected void waitUntilRemoteAudioIsAudible(OpenViduTestappUser user, String remoteIdentity)
+			throws InterruptedException {
+		// The inbound-rtp stats as JSON, or why there are none
+		final String script = "const done = arguments[arguments.length - 1];"
+				+ "const participant = window['room_0'].remoteParticipants.get(arguments[0]);"
+				+ "const publication = participant && Array.from(participant.audioTrackPublications.values())[0];"
+				+ "const receiver = publication && publication.track && publication.track.receiver;"
+				+ "if (!receiver) { done('no audio track of ' + arguments[0]); return; }"
+				+ "receiver.getStats().then(stats => {"
+				+ "  let inbound = null;"
+				+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') inbound = s; });"
+				+ "  done(inbound ? JSON.stringify(inbound) : 'no inbound-rtp stats');"
+				+ "}, e => done('getStats failed: ' + e));";
+		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
+		final String browser = user.getBrowserUser().getClass().getSimpleName();
+		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
+		JsonObject first = null;
+		long windowStart = 0;
+		String last = "none";
+		while (System.currentTimeMillis() < deadline) {
+			last = String.valueOf(js.executeAsyncScript(script, remoteIdentity));
+			if (last.startsWith("{")) {
+				JsonObject stats = JsonParser.parseString(last).getAsJsonObject();
+				if (first == null) {
+					first = stats;
+					windowStart = System.currentTimeMillis();
+				} else if (System.currentTimeMillis() - windowStart >= MIN_FRAMES_DECODED_WINDOW_MILLIS
+						&& audioStat(stats, "packetsReceived") > audioStat(first, "packetsReceived")) {
+					double seconds = audioStat(stats, "totalSamplesDuration")
+							- audioStat(first, "totalSamplesDuration");
+					double energy = audioStat(stats, "totalAudioEnergy") - audioStat(first, "totalAudioEnergy");
+					if (seconds > 0 && energy / seconds >= BROWSER_MIN_AUDIO_MEAN_SQUARE) {
+						log.info("{} plays the audio of {}: mean square of the audio level {} over {} s",
+								browser, remoteIdentity, energy / seconds, seconds);
+						return;
+					}
+				}
+			}
+			Thread.sleep(500);
+		}
+		Assertions.fail(browser + ": timeout waiting to play audible audio from " + remoteIdentity
+				+ " (mean square of the audio level " + BROWSER_MIN_AUDIO_MEAN_SQUARE + " or more). First stats: "
+				+ first + ". Last stats: " + last);
+	}
+
+	protected static double audioStat(JsonObject stats, String name) {
+		return stats.has(name) ? stats.get(name).getAsDouble() : 0;
 	}
 
 	protected boolean isMinioAvailable() {

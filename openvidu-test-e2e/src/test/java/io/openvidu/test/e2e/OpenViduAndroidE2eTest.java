@@ -90,7 +90,6 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	// grows) of an audible sound, which is 1e-4 for an RMS of 1% of full scale
 	private static final long ANDROID_MIN_AUDIO_SAMPLES_PER_SECOND = 8000;
 	private static final long ANDROID_MIN_AUDIO_LEVEL = 300;
-	private static final double BROWSER_MIN_AUDIO_MEAN_SQUARE = 1e-4;
 
 	private static final Duration ANDROID_WAIT = Duration.ofSeconds(30);
 
@@ -1151,61 +1150,6 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			Thread.sleep(500);
 		}
 		Assertions.fail(browserName(user) + ": timeout waiting for " + description + ". Last value: " + last);
-	}
-
-	/**
-	 * Waits until the testapp (instance 0) plays the audio of the remote
-	 * participant: the inbound-rtp stats of that audio track keep receiving
-	 * packets, and their audio energy grows at the rate of an audible sound, not of
-	 * the comfort noise a silent microphone sends. Measured over a window of at
-	 * least MIN_FRAMES_DECODED_WINDOW_MILLIS.
-	 */
-	private void waitUntilRemoteAudioIsAudible(OpenViduTestappUser user, String remoteIdentity)
-			throws InterruptedException {
-		// The inbound-rtp stats as JSON, or why there are none
-		final String script = "const done = arguments[arguments.length - 1];"
-				+ "const participant = window['room_0'].remoteParticipants.get(arguments[0]);"
-				+ "const publication = participant && Array.from(participant.audioTrackPublications.values())[0];"
-				+ "const receiver = publication && publication.track && publication.track.receiver;"
-				+ "if (!receiver) { done('no audio track of ' + arguments[0]); return; }"
-				+ "receiver.getStats().then(stats => {"
-				+ "  let inbound = null;"
-				+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') inbound = s; });"
-				+ "  done(inbound ? JSON.stringify(inbound) : 'no inbound-rtp stats');"
-				+ "}, e => done('getStats failed: ' + e));";
-		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
-		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
-		JsonObject first = null;
-		long windowStart = 0;
-		String last = "none";
-		while (System.currentTimeMillis() < deadline) {
-			last = String.valueOf(js.executeAsyncScript(script, remoteIdentity));
-			if (last.startsWith("{")) {
-				JsonObject stats = JsonParser.parseString(last).getAsJsonObject();
-				if (first == null) {
-					first = stats;
-					windowStart = System.currentTimeMillis();
-				} else if (System.currentTimeMillis() - windowStart >= MIN_FRAMES_DECODED_WINDOW_MILLIS
-						&& audioStat(stats, "packetsReceived") > audioStat(first, "packetsReceived")) {
-					double seconds = audioStat(stats, "totalSamplesDuration")
-							- audioStat(first, "totalSamplesDuration");
-					double energy = audioStat(stats, "totalAudioEnergy") - audioStat(first, "totalAudioEnergy");
-					if (seconds > 0 && energy / seconds >= BROWSER_MIN_AUDIO_MEAN_SQUARE) {
-						log.info("{} plays the audio of {}: mean square of the audio level {} over {} s",
-								browserName(user), remoteIdentity, energy / seconds, seconds);
-						return;
-					}
-				}
-			}
-			Thread.sleep(500);
-		}
-		Assertions.fail(browserName(user) + ": timeout waiting to play audible audio from " + remoteIdentity
-				+ " (mean square of the audio level " + BROWSER_MIN_AUDIO_MEAN_SQUARE + " or more). First stats: "
-				+ first + ". Last stats: " + last);
-	}
-
-	private static double audioStat(JsonObject stats, String name) {
-		return stats.has(name) ? stats.get(name).getAsDouble() : 0;
 	}
 
 	/**
