@@ -1,0 +1,172 @@
+# The Safari tests of openvidu-test-e2e (OpenViduSafariE2eTest): openvidu-testapp in Safari
+# and in Chrome, in the same Room of an OpenVidu deployment.
+#
+# Safari only exists on macOS and has no container image, so the job runs on a GitHub-hosted
+# macOS runner, with Safari and Chrome on the runner itself. The deployment is
+# openvidu-local-deployment (pro, development branch), with the images it publishes: the tests
+# cover the nightly images, never the code of a pull request to the server. Its server runs in
+# evaluation mode, which is enough for these tests: at most 8 participants, and a Room is
+# closed 5 minutes after it is created.
+#
+# The macOS runners have no Docker and no hardware virtualization: Colima starts a Linux
+# virtual machine that QEMU emulates in software. It takes about 4 minutes to boot and the
+# server about 2 to start in it, so the deployment is started in the background while the
+# tests and the testapp are built. Only the services the tests need are started.
+#
+# Never print the logs of the deployment's containers here: this repository is public.
+name: OpenVidu E2E Safari tests
+on:
+  schedule:
+    # After the nightly images of the deployment
+    - cron: "0 6 * * *"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/openvidu-e2e-safari-tests.yml"
+      - "openvidu-test-e2e/src/test/java/io/openvidu/test/e2e/OpenViduSafariE2eTest.java"
+      - "openvidu-test-browsers/src/main/java/io/openvidu/test/browsers/SafariUser.java"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner (arm64)"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+        default: macos-15
+      rtc-engine:
+        description: "RTC engine of the server"
+        type: choice
+        options:
+          - mediasoup
+          - pion
+        default: mediasoup
+      test:
+        description: "Tests to run (Maven -Dtest)"
+        default: "OpenViduSafariE2eTest"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openvidu-e2e-safari-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  safari-e2e:
+    name: Safari E2E tests
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 60
+    env:
+      RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
+      TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Start the deployment in the background
+        run: |
+          cat > "$RUNNER_TEMP/start-deployment.sh" <<'EOF'
+          set -euo pipefail
+          brew install colima docker docker-compose qemu lima-additional-guestagents
+          mkdir -p ~/.docker/cli-plugins
+          ln -sfn "$(brew --prefix)/opt/docker-compose/bin/docker-compose" ~/.docker/cli-plugins/docker-compose
+          # QEMU, because the runner has no hardware virtualization for Colima's default driver
+          colima start --vm-type qemu --cpu 3 --memory 4 --disk 30 --network-address
+          VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
+          [ -n "$VM_IP" ] || { echo "The Colima virtual machine has no address"; exit 1; }
+          git clone -q --depth 1 -b development https://github.com/OpenVidu/openvidu-local-deployment.git "$RUNNER_TEMP/deployment"
+          cd "$RUNNER_TEMP/deployment/pro"
+          # The address the server announces to the browsers for media: the virtual machine's
+          sed -i '' "s/^LAN_PRIVATE_IP=.*/LAN_PRIVATE_IP=$VM_IP/" .env
+          sed -i '' "s/^\( *engine:\) .*/\1 $RTC_ENGINE/" livekit.yaml
+          grep -q "^ *engine: $RTC_ENGINE\$" livekit.yaml
+          docker compose up -d --quiet-pull caddy-proxy redis mongo openvidu
+          for i in $(seq 1 100); do
+            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
+            if [ "$code" = 401 ]; then
+              echo "The server answers"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "The server does not answer (last HTTP code: $code)"
+          exit 1
+          EOF
+          nohup bash -c 'bash "$RUNNER_TEMP/start-deployment.sh"; echo $? > "$RUNNER_TEMP/deployment.exit"' \
+            > "$RUNNER_TEMP/deployment.log" 2>&1 &
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+
+      - name: Install safe-chain
+        uses: OpenVidu/actions/install-safe-chain@000cbf6a8b545a5588f11028f71fe18a54c18579 # v1.0.27
+
+      - name: Build and serve openvidu-testapp
+        working-directory: openvidu-testapp
+        run: |
+          npm ci
+          npm run build
+          # Over plain http: Safari accepts no insecure certificate
+          nohup npm run serve:ci > "$RUNNER_TEMP/openvidu-testapp.log" 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:4200/ && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/openvidu-testapp.log"
+          exit 1
+
+      - name: Build the tests
+        run: |
+          mvn -B -q -DskipTests install -f openvidu-test-browsers/pom.xml
+          mvn -B -q test-compile -f openvidu-test-e2e/pom.xml
+
+      - name: Allow the remote automation of Safari
+        run: |
+          sudo safaridriver --enable
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+
+      - name: Wait for the deployment
+        run: |
+          for i in $(seq 1 180); do
+            [ -f "$RUNNER_TEMP/deployment.exit" ] && break
+            sleep 5
+          done
+          # Colima, Homebrew and Docker Compose only: no container writes here
+          cat "$RUNNER_TEMP/deployment.log"
+          [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
+
+      - name: Run the Safari tests
+        working-directory: openvidu-test-e2e
+        run: |
+          mvn -B -Dtest="$TESTS" \
+            -DAPP_URL=http://localhost:4200/ \
+            -DLIVEKIT_URL=ws://localhost:7880/ \
+            -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
+            test
+
+      - name: State of the containers
+        if: always()
+        run: |
+          command -v docker >/dev/null || exit 0
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
+
+      - name: Upload the test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openvidu-e2e-safari-tests-reports
+          path: openvidu-test-e2e/target/surefire-reports
+          if-no-files-found: ignore

@@ -69,6 +69,7 @@ import io.openvidu.test.browsers.BrowserUser;
 import io.openvidu.test.browsers.ChromeUser;
 import io.openvidu.test.browsers.EdgeUser;
 import io.openvidu.test.browsers.FirefoxUser;
+import io.openvidu.test.browsers.SafariUser;
 import io.openvidu.test.browsers.utils.BrowserNames;
 import io.openvidu.test.browsers.utils.CommandLineExecutor;
 import io.openvidu.test.browsers.utils.Ffmpeg;
@@ -1406,6 +1407,10 @@ public class OpenViduTestE2e {
 				container = edgeContainer("selenium/standalone-edge:" + EDGE_VERSION, 2147483648L, 1, false);
 				setupBrowserAux(BrowserNames.EDGE, container, false);
 				browserUser = new EdgeUser("TestUser", 50, headless);
+				break;
+			case "safari":
+				// Always the Safari of this machine, a Mac: it has no container image
+				browserUser = new SafariUser("TestUser", 50);
 				break;
 			default:
 				log.error("Browser {} not recognized", browser);
