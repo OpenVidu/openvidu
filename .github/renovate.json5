@@ -278,6 +278,21 @@
       matchUpdateTypes: ["minor"],
       enabled: false,
     },
+    // The library project inside it only declares the version ranges of whoever installs
+    // the library, and the lock file next to it does not match them.
+    {
+      matchBaseBranches: ["v2compatibility"],
+      matchFileNames: ["openvidu-components-angular/projects/**"],
+      enabled: false,
+    },
+    // The lock files of that branch are installed with the npm of Node 22
+    // (v2compatibility-clients-build.yml), npm 10, which refuses a lock file written by a
+    // newer npm. Renovate writes them with the same one instead of the newest.
+    {
+      matchBaseBranches: ["v2compatibility"],
+      matchManagers: ["npm"],
+      constraints: { node: "^22", npm: "^10" },
+    },
     // On master and on the release line, openvidu-components-angular is the OpenVidu 3
     // library: its dependencies are not updated here.
     {
