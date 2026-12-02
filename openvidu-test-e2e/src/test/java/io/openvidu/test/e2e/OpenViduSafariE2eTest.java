@@ -306,6 +306,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 */
 	private void joinTwoParticipants(boolean single, String codec) throws Exception {
 		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
+		this.recordSignalConnections();
 		for (int i = 0; i < 2; i++) {
 			this.addPublisher(safari, true, true, false, false, true, true, null, null, null);
 			if (codec != null) {
@@ -337,11 +338,64 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 				return;
 			}
 			if (safari.getEventManager().getNumEvents(instance, "disconnected-RoomEvent").get() > 0) {
-				Assertions.fail(PARTICIPANT[instance] + " could not connect to the Room. " + this.serverAnswerToJoin());
+				Assertions.fail(PARTICIPANT[instance] + " could not connect to the Room. " + this.signalConnections()
+						+ ". " + this.serverAnswerToJoin());
 			}
 			Thread.sleep(250);
 		}
-		Assertions.fail(PARTICIPANT[instance] + " did not connect to the Room in 40 s. " + this.serverAnswerToJoin());
+		Assertions.fail(PARTICIPANT[instance] + " did not connect to the Room in 40 s. " + this.signalConnections()
+				+ ". " + this.serverAnswerToJoin());
+	}
+
+	/**
+	 * Makes the page keep what happens to its signal connections: each WebSocket
+	 * opened, closed or failed, and the server's answer to each validation that
+	 * livekit-client asks for after a failure. livekit-client reports none of it,
+	 * and Safari's WebDriver gives no access to the console. Without the query
+	 * strings, which carry the tokens.
+	 */
+	private void recordSignalConnections() {
+		((JavascriptExecutor) safari.getDriver()).executeScript("""
+				const seen = window.__signalConnections = [];
+				const path = url => String(url).split('?')[0];
+				const NativeWebSocket = window.WebSocket;
+				window.WebSocket = function (url, protocols) {
+					const ws = protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
+					ws.addEventListener('open', () => seen.push(path(url) + ' open'));
+					ws.addEventListener('error', () => seen.push(path(url) + ' error'));
+					ws.addEventListener('close', e => seen.push(path(url) + ' closed ' + e.code + ' ' + e.reason));
+					return ws;
+				};
+				window.WebSocket.prototype = NativeWebSocket.prototype;
+				for (const state of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+					window.WebSocket[state] = NativeWebSocket[state];
+				}
+				const nativeFetch = window.fetch;
+				window.fetch = async function (...args) {
+					const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url);
+					if (!String(url).includes('/validate')) {
+						return nativeFetch.apply(this, args);
+					}
+					try {
+						const response = await nativeFetch.apply(this, args);
+						const text = await response.clone().text();
+						seen.push(path(url) + ' HTTP ' + response.status + ' ' + text.slice(0, 200));
+						return response;
+					} catch (e) {
+						seen.push(path(url) + ' failed: ' + e);
+						throw e;
+					}
+				};
+				""");
+	}
+
+	private String signalConnections() {
+		try {
+			return "Signal connections of the page: " + ((JavascriptExecutor) safari.getDriver())
+					.executeScript("return JSON.stringify(window.__signalConnections || null);");
+		} catch (Exception e) {
+			return "Signal connections of the page: unknown (" + e.getMessage() + ")";
+		}
 	}
 
 	/** The answer of the server's /rtc/validate to a participant that may join the Room. */
