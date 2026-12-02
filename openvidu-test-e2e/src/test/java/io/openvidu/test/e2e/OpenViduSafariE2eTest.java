@@ -267,6 +267,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		final int attempts = 10;
 		for (int attempt = 1; attempt <= attempts; attempt++) {
 			final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("safari");
+			this.setConnectionSettings(user);
 			boolean published = false;
 			try {
 				this.addPublisher(user, true, true, false, false, true, true, null, null, null);
@@ -306,6 +307,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 */
 	private void joinTwoParticipants(boolean single, String codec) throws Exception {
 		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
+		this.setConnectionSettings(safari);
 		this.recordSignalConnections();
 		for (int i = 0; i < 2; i++) {
 			this.addPublisher(safari, true, true, false, false, true, true, null, null, null);
@@ -345,6 +347,34 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		}
 		Assertions.fail(PARTICIPANT[instance] + " did not connect to the Room in 40 s. " + this.signalConnections()
 				+ ". " + this.serverAnswerToJoin());
+	}
+
+	/**
+	 * Writes the server's URL, API key and API secret in the page through the page
+	 * itself, and checks them. The harness types them, and in Safari the typed
+	 * text now and then ends up wrong: the testapp then signs its token with an
+	 * API key the server does not know, which answers 401 "invalid API key".
+	 */
+	private void setConnectionSettings(OpenViduTestappUser user) {
+		final List<?> typed = (List<?>) ((JavascriptExecutor) user.getDriver()).executeScript("""
+				const set = (id, value) => {
+					const input = document.getElementById(id);
+					const typed = input.value;
+					Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+					input.dispatchEvent(new Event('input', { bubbles: true }));
+					if (input.value !== value) {
+						throw new Error('Could not set ' + id);
+					}
+					return typed === value;
+				};
+				return [set('livekit-url', arguments[0]), set('livekit-api-key', arguments[1]),
+						set('livekit-api-secret', arguments[2])];
+				""", LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+		if (typed.contains(false)) {
+			log.warn("Safari had not kept what the harness typed in the connection settings"
+					+ " (URL right: {}, API key right: {}, API secret right: {}): they are set now", typed.get(0),
+					typed.get(1), typed.get(2));
+		}
 	}
 
 	/**
@@ -452,14 +482,23 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.selectSubscriberVideoQuality(safari, instance(subscriber), "LOW");
 		this.waitUntilSubscriberFrameWidthIs(safari, video, low);
 		this.selectSubscriberVideoQuality(safari, instance(subscriber), "HIGH");
-		final int[] width = { low };
-		this.waitUntilAux(safari, video, () -> {
-			width[0] = this.getSubscriberVideoFrameWidth(safari, video);
-			return width[0] > low;
-		}, () -> "Timeout waiting for a layer of the camera of " + PARTICIPANT[publisher]
-				+ " wider than the lowest (" + low + " pixels). Last frame width: " + width[0]);
+		// Up to a minute: the server finds out how much it can send to the subscriber
+		// before it moves it up, and it is slow at that on the emulated CPU of CI
+		final long deadline = System.currentTimeMillis() + 60000;
+		int width = low;
+		while (System.currentTimeMillis() < deadline
+				&& (width = this.getSubscriberVideoFrameWidth(safari, video)) <= low) {
+			Thread.sleep(500);
+		}
+		if (!safari.getDriver().findElements(By.cssSelector("#close-dialog-btn")).isEmpty()) {
+			this.waitAndClick(safari, "#close-dialog-btn");
+			Thread.sleep(300);
+		}
+		Assertions.assertTrue(width > low, "A minute after asking for HIGH, " + PARTICIPANT[subscriber]
+				+ " still receives the lowest layer of the camera of " + PARTICIPANT[publisher] + " (" + low
+				+ " pixels wide)");
 		log.info("{} switched from the {} pixel wide layer of the camera of {} to the {} pixel wide one",
-				PARTICIPANT[subscriber], low, PARTICIPANT[publisher], width[0]);
+				PARTICIPANT[subscriber], low, PARTICIPANT[publisher], width);
 	}
 
 	private void saveScreenshots(String test) {
