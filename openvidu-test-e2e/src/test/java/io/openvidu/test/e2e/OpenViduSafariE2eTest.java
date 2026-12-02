@@ -1,7 +1,12 @@
 package io.openvidu.test.e2e;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -24,6 +29,9 @@ import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebElement;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import io.livekit.server.AccessToken;
+import io.livekit.server.RoomJoin;
+import io.livekit.server.RoomName;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.TrackInfo;
 import livekit.LivekitModels.VideoLayer;
@@ -307,13 +315,51 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 				this.disableSinglePeerConnection(safari, i);
 			}
 		}
-		this.waitAndClick(safari, instance(0) + " .connect-btn");
+		this.connect(0);
 		safari.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
-		this.waitAndClick(safari, instance(1) + " .connect-btn");
+		this.connect(1);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
 		safari.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
 		this.assertPeerConnections(safari, 0, single);
 		this.assertPeerConnections(safari, 1, single);
+	}
+
+	/**
+	 * The testapp instance connects to the Room. livekit-client only says that the
+	 * server refused it or that the connection was lost, so on either the test
+	 * fails at once with what the server answers to a join request at that moment.
+	 */
+	private void connect(int instance) throws Exception {
+		this.waitAndClick(safari, instance(instance) + " .connect-btn");
+		final long deadline = System.currentTimeMillis() + 40000;
+		while (System.currentTimeMillis() < deadline) {
+			if (safari.getEventManager().getNumEvents(instance, "connected-RoomEvent").get() > 0) {
+				return;
+			}
+			if (safari.getEventManager().getNumEvents(instance, "disconnected-RoomEvent").get() > 0) {
+				Assertions.fail(PARTICIPANT[instance] + " could not connect to the Room. " + this.serverAnswerToJoin());
+			}
+			Thread.sleep(250);
+		}
+		Assertions.fail(PARTICIPANT[instance] + " did not connect to the Room in 40 s. " + this.serverAnswerToJoin());
+	}
+
+	/** The answer of the server's /rtc/validate to a participant that may join the Room. */
+	private String serverAnswerToJoin() {
+		try {
+			final AccessToken token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+			token.setIdentity("join-probe");
+			token.addGrants(new RoomJoin(true), new RoomName(ROOM));
+			final String url = LIVEKIT_URL.replaceFirst("^ws", "http") + "rtc/validate?access_token=" + token.toJwt();
+			final HttpResponse<String> response = HttpClient.newHttpClient().send(
+					HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10)).GET().build(),
+					HttpResponse.BodyHandlers.ofString());
+			final String body = response.body().strip();
+			return "A join request gets HTTP " + response.statusCode() + " from the server: "
+					+ body.substring(0, Math.min(300, body.length()));
+		} catch (Exception e) {
+			return "A join request gets no answer from the server: " + e;
+		}
 	}
 
 	/** Each plays the video of the other, with the given codec, and hears it. */
