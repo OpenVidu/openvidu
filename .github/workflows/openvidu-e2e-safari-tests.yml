@@ -161,6 +161,23 @@ jobs:
           cat "$RUNNER_TEMP/deployment.log"
           [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
 
+      # The clock of the emulated virtual machine falls behind the runner's while it is busy.
+      # The testapp signs its tokens as not valid before now, by the runner's clock, and the
+      # server refuses a token that is still more than a minute in its future (HTTP 401, which
+      # livekit-client reports as USER_REJECTED). The runner's time is written to the virtual
+      # machine every 2 seconds, through a single ssh session.
+      - name: Keep the clock of the virtual machine right
+        run: |
+          behind() { echo "The virtual machine's clock is $(( $(date +%s) - $(colima ssh -- date +%s) )) s behind"; }
+          behind || true
+          # A script file, visible in the virtual machine because it mounts the runner's home
+          printf 'while read t; do date -s "@$t" >/dev/null; done\n' > "$RUNNER_TEMP/set-clock.sh"
+          nohup bash -c 'while true; do date +%s; sleep 2; done | colima ssh -- sudo sh "$RUNNER_TEMP/set-clock.sh"' \
+            > "$RUNNER_TEMP/clock.log" 2>&1 &
+          sleep 6
+          behind || true
+          cat "$RUNNER_TEMP/clock.log"
+
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
         run: |
@@ -174,6 +191,8 @@ jobs:
         if: always()
         run: |
           command -v docker >/dev/null || exit 0
+          echo "The virtual machine's clock is $(( $(date +%s) - $(colima ssh -- date +%s) )) s behind" || true
+          cat "$RUNNER_TEMP/clock.log" || true
           docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
 
       - name: Upload the test reports
