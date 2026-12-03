@@ -85,6 +85,12 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/start-deployment.sh" <<'EOF'
           set -euo pipefail
+          # What the runner image keeps busy in the background: the Spotlight index and the
+          # disk images of the iOS simulators took up to half of one of its three processors
+          sudo mdutil -a -i off > /dev/null 2>&1 || true
+          for label in $(sudo launchctl list | awk '/simdiskimaged/ { print $3 }'); do
+            sudo launchctl bootout "system/$label" || true
+          done
           brew install colima docker docker-compose qemu lima-additional-guestagents yq
           mkdir -p ~/.docker/cli-plugins
           ln -sfn "$(brew --prefix)/opt/docker-compose/bin/docker-compose" ~/.docker/cli-plugins/docker-compose
@@ -96,6 +102,7 @@ jobs:
           colima start --vm-type qemu --cpu 3 --memory 2 --disk 30 --network-address
           VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
           [ -n "$VM_IP" ] || { echo "The Colima virtual machine has no address"; exit 1; }
+          echo "$VM_IP" > "$RUNNER_TEMP/vm-ip"
           git clone -q --depth 1 -b development https://github.com/OpenVidu/openvidu-local-deployment.git "$RUNNER_TEMP/deployment"
           cd "$RUNNER_TEMP/deployment/pro"
           # The address the server announces to the browsers for media: the virtual machine's
@@ -109,9 +116,16 @@ jobs:
           grep -q -- '--appendonly no --save ""' docker-compose.yaml || echo "Redis still writes to disk: its command changed"
           docker compose up -d --quiet-pull --no-deps caddy-proxy redis openvidu
           for i in $(seq 1 100); do
-            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
+            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://$VM_IP:7880/rtc/validate" || true)
             if [ "$code" = 401 ]; then
               echo "The server answers"
+              # Lima's guest agent looks for published ports every 3 seconds, to forward them
+              # to localhost. With the hundred UDP ports of the deployment that took a whole
+              # emulated processor, more than the server and its media worker together.
+              # Nothing needs it from here on: the tests reach the server at the address of
+              # the virtual machine
+              colima ssh -- sudo systemctl stop lima-guestagent < /dev/null ||
+                echo "Lima's guest agent is still running"
               exit 0
             fi
             sleep 3
@@ -177,7 +191,7 @@ jobs:
         run: |
           # What the runner and the virtual machine are short of while the tests run: the CPU
           # of the runner by process and its memory every 20 seconds, and the CPU of the virtual
-          # machine by process over 10 seconds of every 20. The emulated server is slow when the
+          # machine by process over 10 seconds of every minute. The emulated server is slow when the
           # runner is, and this tells that apart from a failure of the tests
           cat > "$RUNNER_TEMP/cpu.sh" <<'EOF'
           while true; do
@@ -202,7 +216,7 @@ jobs:
               /^%Cpu/ { gsub(/,/, " "); cpu = sprintf("user %s system %s idle %s waiting %s softirq %s", $2, $4, $8, $10, $14) }
               /^ *[0-9]+ / && $9 + 0 >= 3 && shown < 8 { top = top sprintf("%s%d %s", shown++ ? "," : "", $9, $12) }
               END { printf "%s vm: %s | top: %s\n", now, cpu, top }'
-            sleep 10
+            sleep 50
           done
           EOF
           nohup bash "$RUNNER_TEMP/cpu.sh" > "$RUNNER_TEMP/cpu.log" 2>&1 &
@@ -213,7 +227,7 @@ jobs:
           mvn -B -Dtest="$TESTS" \
             -Dsurefire.rerunFailingTestsCount=1 \
             -DAPP_URL=http://localhost:4200/ \
-            -DLIVEKIT_URL=ws://localhost:7880/ \
+            -DLIVEKIT_URL="ws://$(cat "$RUNNER_TEMP/vm-ip"):7880/" \
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
             test | tee "$RUNNER_TEMP/tests.log"
           result=${PIPESTATUS[0]}
