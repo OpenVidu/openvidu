@@ -577,17 +577,23 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 				+ " the highest layer of its camera. Layers it sends: " + sent);
 	}
 
-	/** Frames encoded so far of the layer with rid "f", or -1 if the stats have no such layer. */
+	/**
+	 * Frames encoded so far of the highest simulcast layer in the stats of the
+	 * camera: "f", else "h" (a 640x480 camera has two layers, "q" and "h"). -1 if
+	 * the stats have no layer above the lowest.
+	 */
 	private long framesEncodedOfHighestLayer(WebElement camera) {
+		JsonObject highest = null;
 		for (JsonElement layer : this.getLayersAsJsonArray(safari, camera)) {
 			final JsonObject stats = layer.getAsJsonObject();
-			if (stats.has("rid") && !stats.get("rid").isJsonNull() && "f".equals(stats.get("rid").getAsString())) {
-				return stats.has("framesEncoded") && !stats.get("framesEncoded").isJsonNull()
-						? stats.get("framesEncoded").getAsLong()
-						: -1;
+			final String rid = stats.has("rid") && !stats.get("rid").isJsonNull() ? stats.get("rid").getAsString() : "";
+			if ("f".equals(rid) || ("h".equals(rid) && highest == null)) {
+				highest = stats;
 			}
 		}
-		return -1;
+		return highest != null && highest.has("framesEncoded") && !highest.get("framesEncoded").isJsonNull()
+				? highest.get("framesEncoded").getAsLong()
+				: -1;
 	}
 
 	/**
