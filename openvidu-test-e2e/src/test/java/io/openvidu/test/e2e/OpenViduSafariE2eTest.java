@@ -33,7 +33,6 @@ import io.livekit.server.AccessToken;
 import io.livekit.server.RoomJoin;
 import io.livekit.server.RoomName;
 import livekit.LivekitModels.ParticipantInfo;
-import livekit.LivekitModels.TrackInfo;
 import livekit.LivekitModels.VideoLayer;
 import livekit.LivekitModels.VideoQuality;
 
@@ -75,6 +74,11 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final String ROOM = "TestRoom"; // The testapp's default Room
 	// The default names of the two testapp instances
 	private static final String[] PARTICIPANT = { "TestParticipant0", "TestParticipant1" };
+
+	// A video that keeps decoding new frames at this rate is playing: a frozen one
+	// decodes none. Not MIN_FRAMES_DECODED_FPS: the emulated server of CI forwards
+	// too slowly for that now and then
+	private static final long SAFARI_MIN_VIDEO_FPS = 1;
 
 	// These tests cannot be reproduced without a Mac: a failed one leaves pictures
 	// of the screen and of the page, taken before Safari is closed
@@ -157,7 +161,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 1);
 			this.waitAndClick(safari, camera);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackUnmuted", "RoomEvent", 1);
-			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber));
+			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber), SAFARI_MIN_VIDEO_FPS);
 			this.setMicrophoneEnabled(publisher, false);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 2);
 			this.setMicrophoneEnabled(publisher, true);
@@ -183,19 +187,41 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Both publish their camera with simulcast, and each asks for the lowest layer
-	 * of the other's video and then for the highest again: Safari as the publisher
-	 * of the layers and as the subscriber that switches between them.
+	 * A Safari participant publishes its camera with simulcast and another one,
+	 * subscribed to it, asks for its lowest layer and then for the highest again:
+	 * Safari as the publisher of the layers and as the subscriber that switches
+	 * between them. Only one publishes, so that the machine has CPU left to encode
+	 * more than the lowest layer.
 	 */
 	@Test
 	@DisplayName("Safari: simulcast layers")
 	void safariSimulcastTest() throws Exception {
 		log.info("Safari: simulcast layers");
-		this.joinTwoParticipants(true, null);
-		this.assertMediaBothWays("video/VP8");
+		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
+		this.setConnectionSettings(safari);
+		this.recordSignalConnections();
+		this.addPublisher(safari, false, true, false, false, true, true, null, null, null);
+		this.addSubscriber(safari, false);
+		this.connect(0);
+		safari.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
+		this.connect(1);
+		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertPeerConnections(safari, 0, true);
+		this.assertPeerConnections(safari, 1, true);
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 
-		this.switchSimulcastLayers(1, 0);
-		this.switchSimulcastLayers(0, 1);
+		final List<VideoLayer> layers = this.getPublishedVideoTrackInfo(ROOM, PARTICIPANT[0]).getCodecs(0)
+				.getLayersList();
+		Assertions.assertTrue(layers.size() >= 2, "Simulcast layers of the camera of " + PARTICIPANT[0] + ": " + layers);
+		final int low = layers.stream().filter(layer -> layer.getQuality() == VideoQuality.LOW)
+				.mapToInt(VideoLayer::getWidth).findFirst().orElseThrow();
+
+		// With no layer asked for, the subscriber gets the highest the server can send it
+		this.waitUntilSubscriberVideoIsWiderThan(low, "before asking for any layer");
+		this.selectSubscriberVideoQuality(safari, instance(1), "LOW");
+		this.waitUntilSubscriberFrameWidthIs(safari, this.remoteVideo(1), low);
+		this.selectSubscriberVideoQuality(safari, instance(1), "HIGH");
+		this.waitUntilSubscriberVideoIsWiderThan(low, "after asking for HIGH");
 
 		this.leave(1);
 		this.leave(0);
@@ -220,14 +246,14 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnpublished", "RoomEvent", 1);
 		this.publishCamera(safari, 0, 3);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 3);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 
 		// TestParticipant1 unsubscribes from that video and subscribes to it again
 		this.waitAndClick(safari, instance(1) + " .toggle-video-subscribed");
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnsubscribed", "ParticipantEvent", 2);
 		this.waitAndClick(safari, instance(1) + " .toggle-video-subscribed");
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 4);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 
 		// And loses its signal connection and resumes the session
 		this.simulateScenario(safari, 1, "signal-reconnect", 1);
@@ -449,7 +475,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	/** Each plays the video of the other, with the given codec, and hears it. */
 	private void assertMediaBothWays(String codec) throws Exception {
 		for (int subscriber = 0; subscriber < 2; subscriber++) {
-			this.waitUntilSubscriberDecodes(safari, subscriber, codec);
+			this.waitUntilSubscriberDecodes(safari, subscriber, codec, 0, SAFARI_MIN_VIDEO_FPS);
 			this.waitUntilRemoteAudioIsAudible(safari, subscriber, PARTICIPANT[1 - subscriber]);
 		}
 	}
@@ -466,39 +492,38 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * The subscriber asks for the LOW layer of the publisher's camera and gets a
-	 * video as wide as the server says that layer is, then asks for HIGH and gets
-	 * a wider one. Not the width of the highest layer: a publisher short of CPU
-	 * stops encoding it.
+	 * Waits until TestParticipant1 receives the camera of TestParticipant0 wider
+	 * than its lowest layer. Not as wide as its highest: a publisher short of CPU
+	 * stops encoding it. Up to a minute: the server finds out how much it can send
+	 * to the subscriber before it moves it up, and it is slow at that on the
+	 * emulated CPU of CI. A failure says which layers the publisher is sending.
 	 */
-	private void switchSimulcastLayers(int subscriber, int publisher) throws Exception {
-		final TrackInfo track = this.getPublishedVideoTrackInfo(ROOM, PARTICIPANT[publisher]);
-		final List<VideoLayer> layers = track.getCodecs(0).getLayersList();
-		Assertions.assertTrue(layers.size() >= 2,
-				"Simulcast layers of the camera of " + PARTICIPANT[publisher] + ": " + layers);
-		final int low = layers.stream().filter(layer -> layer.getQuality() == VideoQuality.LOW)
-				.mapToInt(VideoLayer::getWidth).findFirst().orElseThrow();
-		final WebElement video = this.remoteVideo(subscriber);
-		this.selectSubscriberVideoQuality(safari, instance(subscriber), "LOW");
-		this.waitUntilSubscriberFrameWidthIs(safari, video, low);
-		this.selectSubscriberVideoQuality(safari, instance(subscriber), "HIGH");
-		// Up to a minute: the server finds out how much it can send to the subscriber
-		// before it moves it up, and it is slow at that on the emulated CPU of CI
+	private void waitUntilSubscriberVideoIsWiderThan(int low, String when) throws Exception {
+		final WebElement video = this.remoteVideo(1);
 		final long deadline = System.currentTimeMillis() + 60000;
 		int width = low;
 		while (System.currentTimeMillis() < deadline
 				&& (width = this.getSubscriberVideoFrameWidth(safari, video)) <= low) {
 			Thread.sleep(500);
 		}
+		this.closeInfoDialog();
+		if (width <= low) {
+			final String sent = this.getLayersAsString(safari,
+					safari.getDriver().findElement(By.cssSelector(instance(0) + " video.local")));
+			this.closeInfoDialog();
+			Assertions.fail("A minute " + when + ", " + PARTICIPANT[1] + " receives the camera of " + PARTICIPANT[0] + " "
+					+ width + " pixels wide, no wider than its lowest layer (" + low + "). Layers that "
+					+ PARTICIPANT[0] + " sends: " + sent.replaceAll("\\s+", " "));
+		}
+		log.info("{} receives the camera of {} {} pixels wide {} (lowest layer: {})", PARTICIPANT[1], PARTICIPANT[0],
+				width, when, low);
+	}
+
+	private void closeInfoDialog() throws InterruptedException {
 		if (!safari.getDriver().findElements(By.cssSelector("#close-dialog-btn")).isEmpty()) {
 			this.waitAndClick(safari, "#close-dialog-btn");
 			Thread.sleep(300);
 		}
-		Assertions.assertTrue(width > low, "A minute after asking for HIGH, " + PARTICIPANT[subscriber]
-				+ " still receives the lowest layer of the camera of " + PARTICIPANT[publisher] + " (" + low
-				+ " pixels wide)");
-		log.info("{} switched from the {} pixel wide layer of the camera of {} to the {} pixel wide one",
-				PARTICIPANT[subscriber], low, PARTICIPANT[publisher], width);
 	}
 
 	private void saveScreenshots(String test) {
