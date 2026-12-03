@@ -348,6 +348,17 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		log.warn("No participant published in time during the warm-up: the tests run anyway");
 	}
 
+	/**
+	 * The server's URL for the testapp: TESTAPP_LIVEKIT_URL, else the one of the
+	 * tests. On the macOS runners of CI they differ: the server is in a virtual
+	 * machine, whose address Safari reaches, while macOS keeps the JVM of the tests
+	 * out of the local network ("No route to host"), so their own calls to the
+	 * server API go through a port forwarded to localhost.
+	 */
+	private static String testappLivekitUrl() {
+		return System.getProperty("TESTAPP_LIVEKIT_URL", LIVEKIT_URL);
+	}
+
 	private static String instance(int index) {
 		return "#openvidu-instance-" + index;
 	}
@@ -471,6 +482,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * "invalid API key".
 	 */
 	private void setConnectionSettings(OpenViduTestappUser user) {
+		final String url = testappLivekitUrl();
 		final List<?> found = (List<?>) ((JavascriptExecutor) user.getDriver()).executeScript("""
 				const set = (id, value) => {
 					const input = document.getElementById(id);
@@ -488,8 +500,8 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 				const key = set('livekit-api-key', arguments[1]);
 				const secret = set('livekit-api-secret', arguments[2]);
 				return [url, key, secret === arguments[2]];
-				""", LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
-		if (!LIVEKIT_URL.equals(found.get(0)) || !LIVEKIT_API_KEY.equals(found.get(1))
+				""", url, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+		if (!url.equals(found.get(0)) || !LIVEKIT_API_KEY.equals(found.get(1))
 				|| !Boolean.TRUE.equals(found.get(2))) {
 			log.warn("The connection settings of the page were not what the harness typed (URL: \"{}\","
 					+ " API key: \"{}\", API secret right: {}): they are set now", found.get(0), found.get(1),
