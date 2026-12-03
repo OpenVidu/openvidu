@@ -123,6 +123,45 @@ RUN set -e \
       "$GECKODRIVER" > /opt/browsers/versions \
  && cat /opt/browsers/versions
 
+# The toolchains of the React Native and Flutter apps (src/test/resources/react-native-app and
+# flutter-app), which the tests build at test time like the native app, each with the NDK its
+# framework asks for, since both compile C/C++ code. React Native: the NDK, CMake, platform and
+# build tools of its template, which the app's android/build.gradle copies (keep RN_NDK, CMAKE
+# and RN_API equal to it). Flutter: the stable release FLUTTER names ("latest" takes the newest;
+# pinned, so that a new one comes in a reviewable change), with the artifacts of its release
+# builds for Android and the NDK and platform of its Gradle plugin's defaults (flutter.ndkVersion
+# and flutter.compileSdkVersion), plus the platform that some of the app's plugins compile
+# against (FLUTTER_PLUGINS_API: the jni plugins that path_provider_android uses). A package that
+# an app asks for and the image lacks is downloaded by the Android Gradle plugin every time the
+# app is built, which only takes longer. /opt/flutter/versions names them for the tests' logs
+ARG RN_NDK=27.1.12297006
+ARG CMAKE=3.22.1
+ARG RN_API=37
+ARG FLUTTER=3.50.1
+ARG FLUTTER_PLUGINS_API=35
+ENV PATH=$PATH:/opt/flutter/bin
+RUN set -e \
+ && apt-get update && apt-get install -y --no-install-recommends git xz-utils \
+ && rm -rf /var/lib/apt/lists/* \
+ && releases=https://storage.googleapis.com/flutter_infra_release/releases \
+ && archive=$(curl -fsSL "$releases/releases_linux.json" \
+      | node -e 'const d = JSON.parse(require("fs").readFileSync(0)); const v = process.argv[1]; const r = d.releases.find(r => r.channel === "stable" && (v === "latest" ? r.hash === d.current_release.stable : r.version === v)); if (!r) { console.error("No stable Flutter release " + v); process.exit(1); } console.log(r.archive);' "$FLUTTER") \
+ && curl -fsSL "$releases/$archive" | tar -xJ -C /opt \
+ && git config --system --add safe.directory /opt/flutter \
+ && flutter --disable-analytics \
+ && flutter config --no-cli-animations \
+ && flutter precache --android --no-ios --no-web --no-linux --no-windows --no-macos --no-fuchsia --no-universal \
+ && defaults=/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt \
+ && flutter_ndk=$(sed -n 's/.*val ndkVersion: String = "\([^"]*\)".*/\1/p' $defaults) \
+ && flutter_api=$(sed -n 's/.*val compileSdkVersion: Int = \([0-9]*\).*/\1/p' $defaults) \
+ && test -n "$flutter_ndk" && test -n "$flutter_api" \
+ && sdkmanager "ndk;${RN_NDK}" "ndk;${flutter_ndk}" "cmake;${CMAKE}" "platforms;android-${RN_API}.0" \
+      "build-tools;${RN_API}.0.0" "platforms;android-${flutter_api}" "platforms;android-${FLUTTER_PLUGINS_API}" \
+ && printf 'flutter=%s\nflutter-ndk=%s\nreact-native-ndk=%s\n' \
+      "$(node -p 'require("/opt/flutter/bin/cache/flutter.version.json").frameworkVersion')" \
+      "$flutter_ndk" "$RN_NDK" > /opt/flutter/versions \
+ && cat /opt/flutter/versions
+
 COPY --chmod=755 <<'EOF' /start.sh
 #!/bin/bash
 set -e

@@ -166,12 +166,13 @@ receiving it and back (`VideoTrack.setShouldReceive`, called from a coroutine of
 its IO dispatcher while that native call belongs to the signaling thread), and in
 about 4 of 10 runs, on both RTC engines, the recreated stream decodes frames that
 reach no sink (logcat: `VideoReceiveStreamInterface not connected to a
-VideoSink`): a problem of the LiveKit Android SDK (2.30.0), not of the server.
+VideoSink`): a problem of the LiveKit Android SDK (seen with 2.30.0), not of the server.
 The tests log a warning when they see it.
 
-Versions: Gradle 9.9.0 (wrapper, with the distribution checksum), Android Gradle
-plugin 9.5.1 (which compiles Kotlin itself), LiveKit Android SDK 2.30.0, and
-`compileSdk` / `targetSdk` 36, the API level of the emulator image. The SDK
+Versions: the Gradle wrapper (`gradle/wrapper/gradle-wrapper.properties`, with
+the distribution checksum), the Android Gradle plugin (`build.gradle.kts`, which
+compiles Kotlin itself), the LiveKit Android SDK (`app/build.gradle.kts`), and
+`compileSdk` / `targetSdk` there, the API level of the emulator image. The SDK
 depends on `com.github.davidliu:audioswitch`, which only JitPack publishes, so
 `settings.gradle.kts` adds JitPack for that group alone.
 
@@ -184,7 +185,9 @@ this test environment:
 - `docker`: the base images of `docker/openvidu-test-e2e-android` (Ubuntu, LTS
   releases only, and the Node.js image Appium's runtime is copied from);
 - `npm`: Appium with its UiAutomator2 and Gecko drivers, which the image installs
-  with `npm ci` from its `appium/package.json` and `package-lock.json`.
+  with `npm ci` from its `appium/package.json` and `package-lock.json`; and the
+  React Native app's packages (see "React Native and Flutter apps" below);
+- `pub`: the Flutter app's packages.
 
 The Appium Java client of `openvidu-test-browsers` is not in that pull request: a
 project in a multi-ecosystem group only gets updates of the dependencies its
@@ -200,7 +203,8 @@ argument, which sets the platform, build tools and system image (a new API level
 also means `compileSdk` / `targetSdk` here and a new image tag, the Android
 version: `16` for API 36, in `create_image.sh` and `OpenViduTestE2e#ANDROID_IMAGE`).
 The same goes for the browsers' `GECKODRIVER` argument (see "Chrome and Firefox
-for Android" below). The emulator, the platform tools, Chrome and Firefox are the
+for Android" below), and `FLUTTER` and the toolchain arguments of the React
+Native and Flutter apps (see "React Native and Flutter apps" below). The emulator, the platform tools, Chrome and Firefox are the
 latest at each build of the image.
 
 How the tests run it, all in the image `openvidu/openvidu-test-e2e-android`
@@ -211,18 +215,19 @@ platform as well as the emulator and Appium):
    one-shot container of the image, the same way as the server SDK publishers:
    the directory is mounted read-only at `/app` and built in `/work`, and the
    JVM's `android` cache volume holds Gradle's downloads (`/cache/gradle`) and
-   the APK (`/cache/android-app/app-debug.apk`). From an empty cache the build
-   takes 2 to 5 minutes.
+   the APK (`/cache/android-app/app.apk`). From an empty cache the build takes 2
+   to 5 minutes. The React Native and Flutter apps below are built the same way
+   (`OpenViduTestE2e.AndroidApp` has the build command of each).
 2. `OpenViduTestE2e#setupAndroidApp` boots one emulator for all the tests: it
    starts its container (host network, `/dev/kvm`, the cache volume read-only),
    waits for the image's health check (booted, animations off, Appium answering
    on `:4723`; about a minute) and installs the APK with every permission
    granted (`adb install -r -g`). Every test then opens an Appium session on the
-   app. When an earlier test used the emulator (the browser test below shares
-   it), it first kills the app's and the browsers' processes, turns the network
-   back on (the reconnection test turns it off) and clears the logcat, so each
-   test starts with a fresh app. After a failed test
-   the next one boots a new emulator, and the last test stops it. The tests are
+   app. When an earlier test used the emulator (the browser tests and the other
+   apps below share it), it first kills the apps' and the browsers' processes,
+   turns the network back on (the reconnection test turns it off) and clears the
+   logcat, so each test starts with a fresh app. After a failed test the next
+   one boots a new emulator, and the last test stops it. The tests are
    skipped on a host without KVM: there the emulator would need tens of minutes
    to boot.
 3. Inside the emulator `localhost` is the emulator itself and the host's
@@ -357,6 +362,100 @@ How the test drives them:
    port of the emulator to the same port of the host, so the testapp served over
    plain http keeps a secure context (needed for the camera) and may open a
    `ws://` connection, as on the desktop.
+
+## React Native and Flutter apps
+
+`react-native-app/` and `flutter-app/` are the simplest apps of the other two
+LiveKit SDKs for Android: React Native (`@livekit/react-native`, which runs
+`livekit-client` on `@livekit/react-native-webrtc`) and Flutter
+(`livekit_client`). `androidCrossPlatformAppTest` runs each of them with the
+testapp in desktop Chrome, for the basics: the app joins and publishes its camera
+and microphone, the server has both participants and the app's two tracks, each
+side plays the other's video and audio, the app mutes and unmutes its camera and
+its microphone (seen by Chrome and the server), both send each other a data
+message, and the app leaves.
+
+Both have a single screen with the same controls, which `OpenViduAndroidAppUser`
+finds by resource-id: the `testID` of a React Native view and the
+`Semantics(identifier: ...)` of a Flutter widget are the resource-id of its node,
+as they are, without the app's package. The text fields `url` and `token`; the
+buttons `connect`, `disconnect` and `send_data` (a reliable message, "Hello from
+React Native" or "Hello from Flutter", on topic `openvidu-e2e`); the switches
+`camera` and `microphone` (mute and unmute); and `status`, the JSON the test
+reads, written twice a second. Flutter gives that text as the node's content
+description, wraps each button in the node of its identifier, so the test taps
+the button inside, and takes the text Appium sets only into a focused field
+(into any other the node shows it, but the app's controller stays empty), so the
+test taps each field before typing. The status has what of the native app's these SDKs can
+give: the Room state, the identity, the local tracks, every remote participant
+with its tracks and the inbound-rtp WebRTC stats of each (codec, packets, frames
+decoded, frame size, decoder; samples played, audio energy and level), and the
+data messages received. Neither SDK hands an app the frames or samples of a
+track, so what the app receives is judged by the WebRTC stats alone, as in the
+browsers. They join with the SDK's defaults (no adaptive stream nor dynacast,
+VP8 with simulcast) and publish with `setCameraEnabled` and
+`setMicrophoneEnabled` once connected.
+
+Things they do, or do not do, because they run in an emulator:
+
+- **Software video codecs**, as the native app. React Native: a
+  `WebRTCModuleOptions.videoDecoderFactory` set in `MainApplication.kt` on an
+  emulator only, which creates libwebrtc's `SoftwareVideoDecoderFactory` on its
+  first use (created in `Application.onCreate` it fails, as the WebRTC library is
+  not loaded yet). Flutter: `flutter_webrtc`'s `forceSWCodec` option, passed in
+  `main()` before the LiveKit SDK initializes WebRTC, since the first
+  initialization wins.
+- **No test tone**: the emulator's microphone records silence, and neither SDK
+  gives an app the microphone's samples to mix a tone into. So Chrome checks that
+  the app's audio arrives (packets, one per second or more: with DTX, LiveKit's
+  default, Opus sends one every 400 ms of silence) and plays out, not that it is
+  audible. The app hears Chrome's fake microphone as audible sound (the mean
+  square of its audio level, as in the browsers).
+- **Edge to edge** (`targetSdk` 36 enforces it): the React Native screen is padded
+  with the status bar's height, the Flutter one is in a `SafeArea`.
+
+The tests build release APKs, which carry the app's JavaScript bundle (Hermes
+bytecode) or its compiled Dart code, so neither needs Metro nor the Flutter tool
+at run time, signed with the debug key, for the emulator's ABI only (each ABI
+compiles C++ code): `assembleRelease -PreactNativeArchitectures=x86_64` and
+`flutter build apk --release --target-platform android-x64`. npm's cache
+(`/cache/npm`) and pub's (`/cache/pub`) are in the JVM's `android` cache volume,
+with Gradle's. From an empty cache, each build takes about 2.5 minutes on a
+developer's machine.
+
+Versions:
+
+- React Native: React Native, React, `@livekit/react-native`,
+  `@livekit/react-native-webrtc` and `livekit-client` in `package.json`, locked by
+  `package-lock.json` (`npm ci`), and `android/` with the files of React Native's
+  template for that release (`@react-native-community/template`: new
+  architecture, Hermes, its Gradle wrapper). The SDK depends on
+  `com.github.davidliu:audioswitch`, which only JitPack publishes, so
+  `android/build.gradle` adds JitPack for that group alone.
+- Flutter: the image's Flutter (`FLUTTER`; Material is the `material_ui` package
+  since 3.50), `livekit_client` in `pubspec.yaml`, locked with `flutter_webrtc`
+  and the rest by `pubspec.lock` (`flutter pub get --enforce-lockfile`), and
+  `android/` with the files that `flutter create` of that Flutter writes
+  (Android Gradle plugin, Kotlin, Gradle wrapper).
+
+The image carries their toolchains (7.6 GB more unpacked, and a download of
+about 5.6 GB instead of 2.2 GB): for React Native, the NDK, CMake, platform and
+build tools of its template (arguments `RN_NDK`, `CMAKE` and `RN_API`, which
+must match `android/build.gradle`); for Flutter, the stable release `FLUTTER`
+pins, with its artifacts for Android release builds, the NDK and platform its
+Gradle plugin defaults to, and the platform that the `jni` plugins of
+`path_provider_android` compile against (`FLUTTER_PLUGINS_API`).
+`/opt/flutter/versions` names them, and the build logs it. A package an app
+needs and the image lacks is downloaded by the Android Gradle plugin at every
+build, which only takes longer. Dependabot updates both apps' packages (see
+above); a React Native release (0.x) usually changes the Android files of its
+template as well, and the image's arguments with them, so apply its diff
+([Upgrade Helper](https://react-native-community.github.io/upgrade-helper/))
+before merging.
+
+To build them on a developer machine: `npm ci` and then `./gradlew
+assembleRelease` in `android/` (JDK 17 or newer, `ANDROID_HOME` with the NDK of
+`android/build.gradle`), or `flutter build apk --release`.
 
 ## Other files
 

@@ -15,11 +15,12 @@ multi-ecosystem-groups:
       interval: "weekly"
     commit-message:
       prefix: "openvidu-test-e2e"
-  # One weekly pull request for OpenViduAndroidE2eTest (app, emulator image, Appium). Test it
-  # with openvidu-pro's "OpenVidu Pro E2E Android tests" workflow; push the image (create_image.sh)
-  # once merged. The image's API, CMDLINE_TOOLS and GECKODRIVER arguments are bumped by hand
-  # (Chrome and Firefox for Android are the latest at build time), and so are the majors of the
-  # Appium Java client (openvidu-test-browsers, in the Maven entry).
+  # One weekly pull request for OpenViduAndroidE2eTest (native, React Native and Flutter apps,
+  # emulator image, Appium). Test it with openvidu-pro's "OpenVidu Pro E2E Android tests"
+  # workflow; push the image (create_image.sh) once merged. The image's API, CMDLINE_TOOLS,
+  # GECKODRIVER, RN_NDK, CMAKE, RN_API and FLUTTER_PLUGINS_API arguments are bumped by hand
+  # (Chrome, Firefox for Android and Flutter are the latest at build time), and so are the majors
+  # of the Appium Java client (openvidu-test-browsers, in the Maven entry).
   android-test-environment:
     schedule:
       interval: "weekly"
@@ -232,3 +233,14 @@ updates:
       - dependency-name: "appium-geckodriver"
         update-types:
           - "version-update:semver-major"
+  # The React Native app: a React Native release (0.x) usually changes the Android files of its
+  # template as well, which android/ copies, and the image's RN_NDK, CMAKE and RN_API with them:
+  # apply that diff (https://react-native-community.github.io/upgrade-helper/) before merging
+  - package-ecosystem: "npm"
+    directory: "/openvidu-test-e2e/src/test/resources/react-native-app"
+    multi-ecosystem-group: "android-test-environment"
+    patterns: ["*"]
+  - package-ecosystem: "pub"
+    directory: "/openvidu-test-e2e/src/test/resources/flutter-app"
+    multi-ecosystem-group: "android-test-environment"
+    patterns: ["*"]

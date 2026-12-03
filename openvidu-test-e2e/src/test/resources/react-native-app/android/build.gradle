@@ -1,0 +1,35 @@
+// As in the template of React Native (@react-native-community/template), whose versions the
+// image openvidu/openvidu-test-e2e-android installs: keep its NDK, CMAKE and RN_API arguments
+// equal to ndkVersion and compileSdkVersion here
+buildscript {
+    ext {
+        buildToolsVersion = "37.0.0"
+        minSdkVersion = 24
+        compileSdkVersion = 37
+        targetSdkVersion = 36
+        ndkVersion = "27.1.12297006"
+        kotlinVersion = "2.2.0"
+    }
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.android.tools.build:gradle")
+        classpath("com.facebook.react:react-native-gradle-plugin")
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
+    }
+}
+
+allprojects {
+    repositories {
+        // The LiveKit React Native SDK depends on com.github.davidliu:audioswitch, which is
+        // only published on JitPack
+        maven {
+            url "https://jitpack.io"
+            content { includeGroup("com.github.davidliu") }
+        }
+    }
+}
+
+apply plugin: "com.facebook.react.rootproject"

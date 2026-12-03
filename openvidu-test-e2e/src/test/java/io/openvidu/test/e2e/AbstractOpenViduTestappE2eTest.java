@@ -1300,20 +1300,26 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 		this.waitUntilRemoteAudioIsAudible(user, 0, remoteIdentity);
 	}
 
+	/**
+	 * For executeAsyncScript in the testapp: the inbound-rtp stats of the audio of
+	 * remote participant arguments[0] in testapp instance arguments[1], as JSON, or
+	 * why there are none
+	 */
+	protected static final String REMOTE_AUDIO_STATS_SCRIPT = "const done = arguments[arguments.length - 1];"
+			+ "const participant = window['room_' + arguments[1]].remoteParticipants.get(arguments[0]);"
+			+ "const publication = participant && Array.from(participant.audioTrackPublications.values())[0];"
+			+ "const receiver = publication && publication.track && publication.track.receiver;"
+			+ "if (!receiver) { done('no audio track of ' + arguments[0]); return; }"
+			+ "receiver.getStats().then(stats => {"
+			+ "  let inbound = null;"
+			+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') inbound = s; });"
+			+ "  done(inbound ? JSON.stringify(inbound) : 'no inbound-rtp stats');"
+			+ "}, e => done('getStats failed: ' + e));";
+
 	/** Same, for the given testapp instance. */
 	protected void waitUntilRemoteAudioIsAudible(OpenViduTestappUser user, int instance, String remoteIdentity)
 			throws InterruptedException {
-		// The inbound-rtp stats as JSON, or why there are none
-		final String script = "const done = arguments[arguments.length - 1];"
-				+ "const participant = window['room_' + arguments[1]].remoteParticipants.get(arguments[0]);"
-				+ "const publication = participant && Array.from(participant.audioTrackPublications.values())[0];"
-				+ "const receiver = publication && publication.track && publication.track.receiver;"
-				+ "if (!receiver) { done('no audio track of ' + arguments[0]); return; }"
-				+ "receiver.getStats().then(stats => {"
-				+ "  let inbound = null;"
-				+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') inbound = s; });"
-				+ "  done(inbound ? JSON.stringify(inbound) : 'no inbound-rtp stats');"
-				+ "}, e => done('getStats failed: ' + e));";
+		final String script = REMOTE_AUDIO_STATS_SCRIPT;
 		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
 		final String browser = user.getBrowserUser().getClass().getSimpleName();
 		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;

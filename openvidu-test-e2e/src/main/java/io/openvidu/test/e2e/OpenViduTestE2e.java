@@ -90,9 +90,67 @@ public class OpenViduTestE2e {
 			"mediamtx");
 
 	// Android emulator with an Appium server (docker/openvidu-test-e2e-android), which
-	// also builds the Android app of src/test/resources/android-app
+	// also builds the Android apps of src/test/resources (see AndroidApp)
 	protected static String ANDROID_IMAGE = "openvidu/openvidu-test-e2e-android:16";
 	protected static final String ANDROID_APP_PACKAGE = "io.openvidu.test.android";
+
+	/**
+	 * The Android apps of src/test/resources, one per LiveKit SDK for Android, which
+	 * the Android tests build in a container of {@link #ANDROID_IMAGE} (see
+	 * {@link #prepareAndroidApp}), install in the emulator and open (see
+	 * {@link #setupAndroidApp}): the native app (android-app, LiveKit Android SDK),
+	 * a debug build, and the simplest apps of the React Native SDK
+	 * (react-native-app) and the Flutter SDK (flutter-app), release builds, which
+	 * carry their JavaScript bundle or their compiled Dart code. Each with the
+	 * directory of its program, its package, the command that builds it in /work
+	 * (where it copies the APK to {@link #apk()}), and the environment that keeps
+	 * the downloads of its build tools in the "android" cache volume.
+	 */
+	protected enum AndroidApp {
+		NATIVE("Android", "android-app", ANDROID_APP_PACKAGE,
+				"rm -rf .gradle build app/build local.properties"
+						+ " && sh gradlew --no-daemon --console=plain assembleDebug"
+						+ " && cp app/build/outputs/apk/debug/app-debug.apk ",
+				Map.of()),
+		// Only for the emulator's ABI: each one compiles C++ code
+		REACT_NATIVE("React Native", "react-native-app", "io.openvidu.test.reactnative",
+				"rm -rf node_modules android/.gradle android/build android/app/build android/app/.cxx"
+						+ " android/local.properties && npm ci --no-audit --no-fund --loglevel=error && cd android"
+						+ " && sh gradlew --no-daemon --console=plain assembleRelease -PreactNativeArchitectures=x86_64"
+						+ " && cp app/build/outputs/apk/release/app-release.apk ",
+				Map.of("npm_config_cache", "/cache/npm")),
+		FLUTTER("Flutter", "flutter-app", "io.openvidu.test.flutter",
+				"rm -rf build .dart_tool android/.gradle android/local.properties && cat /opt/flutter/versions"
+						+ " && flutter pub get --enforce-lockfile"
+						+ " && flutter build apk --release --target-platform android-x64"
+						+ " && cp build/app/outputs/flutter-apk/app-release.apk ",
+				Map.of("PUB_CACHE", "/cache/pub"));
+
+		private final String sdk;
+		final String directory;
+		final String packageName;
+		private final String buildCommand;
+		private final Map<String, String> env;
+
+		AndroidApp(String sdk, String directory, String packageName, String buildCommand, Map<String, String> env) {
+			this.sdk = sdk;
+			this.directory = directory;
+			this.packageName = packageName;
+			this.buildCommand = buildCommand;
+			this.env = env;
+		}
+
+		/** The APK as the build leaves it in the "android" cache volume, mounted at /cache */
+		String apk() {
+			return "/cache/" + this.directory + "/app.apk";
+		}
+
+		/** The name of the LiveKit SDK the app is built with: "Android", "React Native" or "Flutter" */
+		@Override
+		public String toString() {
+			return this.sdk;
+		}
+	}
 
 	// Key is the common name of the video codec. It must match the output log of
 	// the RTSP server when receiving it.
@@ -784,13 +842,12 @@ public class OpenViduTestE2e {
 		containers.add(publisherContainer);
 	}
 
-	// The APK as the build leaves it in the "android" cache volume, mounted at /cache
-	private static final String ANDROID_APP_APK = "/cache/android-app/app-debug.apk";
 	// The address at which the emulator reaches the loopback interface of its host
 	private static final String ANDROID_EMULATOR_HOST_LOOPBACK = "10.0.2.2";
 	private static final int APPIUM_PORT = 4723;
 	private static final Object ANDROID_APP_BUILD_LOCK = new Object();
-	private static boolean androidAppBuilt = false;
+	// The apps already built in this JVM
+	private static final Set<AndroidApp> androidAppsBuilt = ConcurrentHashMap.newKeySet();
 
 	// The browsers of ANDROID_IMAGE, with their WebDriver servers and their versions
 	// (docker/openvidu-test-e2e-android/Dockerfile)
@@ -816,7 +873,7 @@ public class OpenViduTestE2e {
 	}
 
 	/**
-	 * Queues in the background the pull of {@link #ANDROID_IMAGE} (about 4.3 GB), on
+	 * Queues in the background the pull of {@link #ANDROID_IMAGE} (about 5.6 GB), on
 	 * hosts that can run the emulator only. Call it after
 	 * {@link #loadEnvironmentVariables()}, which may override the image.
 	 */
@@ -827,42 +884,45 @@ public class OpenViduTestE2e {
 	}
 
 	/**
-	 * Builds the APK of the Android app (src/test/resources/android-app) with Gradle
-	 * in a container of {@link #ANDROID_IMAGE}, once per JVM. Like the server SDK
-	 * publishers, the program is mounted read-only at /app and built in /work, and
-	 * the "android" cache volume (see {@link #sdkCacheVolume}) keeps Gradle's
-	 * downloads and the APK for the rest of the run. The first build downloads
-	 * Gradle, the Android Gradle plugin and the LiveKit SDK, which takes minutes:
-	 * {@link #setupAndroidApp()} calls it before any Room exists.
+	 * Builds the APK of the Android app (src/test/resources/&lt;directory&gt;) in a
+	 * container of {@link #ANDROID_IMAGE}, once per JVM, one app at a time. Like
+	 * the server SDK publishers, the program is mounted read-only at /app and built
+	 * in /work, and the "android" cache volume (see {@link #sdkCacheVolume}) keeps
+	 * the downloads of its build (Gradle's, npm's, pub's) and the APK for the rest
+	 * of the run. The first build of an app downloads its build tools and its
+	 * LiveKit SDK, and the React Native app compiles C++ code, which takes minutes:
+	 * {@link #setupAndroidApp} calls it before any Room exists.
 	 */
-	protected void prepareAndroidApp() {
+	protected void prepareAndroidApp(AndroidApp app) {
 		synchronized (ANDROID_APP_BUILD_LOCK) {
-			if (androidAppBuilt) {
+			if (androidAppsBuilt.contains(app)) {
 				return;
 			}
 			DockerImages.await(ANDROID_IMAGE);
-			String appDir = Paths.get("src/test/resources/android-app").toAbsolutePath().toString();
+			String appDir = Paths.get("src/test/resources/" + app.directory).toAbsolutePath().toString();
 			String cacheVolume = sdkCacheVolume("android");
 			// Without the output and the SDK path of a build made on the developer's machine
-			String build = "mkdir -p /work " + Paths.get(ANDROID_APP_APK).getParent()
-					+ " && cp -r /app/. /work && cd /work && rm -rf .gradle build app/build local.properties"
-					+ " && sh gradlew --no-daemon --console=plain assembleDebug"
-					+ " && cp app/build/outputs/apk/debug/app-debug.apk " + ANDROID_APP_APK;
+			String build = "mkdir -p /work " + Paths.get(app.apk()).getParent() + " && cp -r /app/. /work && cd /work && "
+					+ app.buildCommand + app.apk();
+			String logName = app.directory + "-build";
 			long start = System.currentTimeMillis();
 			try (GenericContainer<?> builder = new GenericContainer<>(DockerImageName.parse(ANDROID_IMAGE))
-					.withCreateContainerCmdModifier(
-							cmd -> cmd.withName("android-app-build-" + (int) (Math.random() * 100000)))
+					.withCreateContainerCmdModifier(cmd -> cmd.withName(logName + "-" + (int) (Math.random() * 100000)))
 					.withCreateContainerCmdModifier(cmd -> mountVolume(cmd, cacheVolume, "/cache", false))
 					.withNetworkMode("host").withFileSystemBind(appDir, "/app", BindMode.READ_ONLY)
-					.withEnv("GRADLE_USER_HOME", "/cache/gradle").withCommand("bash", "-c", build)
-					.withLogConsumer(
-							frame -> log.info("[android-app-build] {}", frame.getUtf8String().stripTrailing()))
+					.withEnv("GRADLE_USER_HOME", "/cache/gradle").withEnv(app.env).withCommand("bash", "-c", build)
+					.withLogConsumer(frame -> log.info("[{}] {}", logName, frame.getUtf8String().stripTrailing()))
 					.withStartupCheckStrategy(new OneShotStartupCheckStrategy().withTimeout(Duration.ofMinutes(20)))) {
 				builder.start();
 			}
-			log.info("Android app built in {} s", (System.currentTimeMillis() - start) / 1000);
-			androidAppBuilt = true;
+			log.info("{} app built in {} s", app, (System.currentTimeMillis() - start) / 1000);
+			androidAppsBuilt.add(app);
 		}
+	}
+
+	/** Opens the native Android app (see {@link #setupAndroidApp(AndroidApp)}) */
+	protected AndroidAppUser setupAndroidApp() throws Exception {
+		return this.setupAndroidApp(AndroidApp.NATIVE);
 	}
 
 	/**
@@ -878,14 +938,14 @@ public class OpenViduTestE2e {
 	 * and the WebRTC media leaves through the emulator's NAT towards the candidates
 	 * the server advertises.
 	 */
-	protected AndroidAppUser setupAndroidApp() throws Exception {
+	protected AndroidAppUser setupAndroidApp(AndroidApp app) throws Exception {
 		Assumptions.assumeTrue(isAndroidEmulatorSupported(),
 				"The Android emulator needs KVM, and /dev/kvm is missing on this host");
-		prepareAndroidApp();
+		prepareAndroidApp(app);
 		prepareAndroidEmulator();
-		installInAndroidEmulator(ANDROID_APP_APK, true);
+		installInAndroidEmulator(app.apk(), true);
 
-		UiAutomator2Options options = new UiAutomator2Options().setAppPackage(ANDROID_APP_PACKAGE)
+		UiAutomator2Options options = new UiAutomator2Options().setAppPackage(app.packageName)
 				.setAppActivity(".MainActivity").setNoReset(true).setNewCommandTimeout(Duration.ofMinutes(10))
 				// On a new emulator, Appium installs its UiAutomator2 server first
 				.setUiautomator2ServerInstallTimeout(Duration.ofMinutes(2))
@@ -953,7 +1013,7 @@ public class OpenViduTestE2e {
 	 * Gives the test the Android emulator that the tests of this JVM share
 	 * ({@link #ANDROID_IMAGE}, with an Appium server). The first test boots it,
 	 * which takes about a minute. Every later test gets it as the first one did:
-	 * the Android app and the browsers are stopped, its network is on (the
+	 * the Android apps and the browsers are stopped, its network is on (the
 	 * reconnection test turns it off and on) and its logcat is empty. An emulator
 	 * that stopped answering, or that a failed test was using (see
 	 * {@link #discardAndroidEmulator()}), is replaced by a new one, whatever state
@@ -963,12 +1023,16 @@ public class OpenViduTestE2e {
 		boolean reuse = androidEmulatorReusable && isAndroidEmulatorHealthy();
 		androidEmulatorReusable = false;
 		if (reuse) {
-			for (String app : List.of(ANDROID_APP_PACKAGE, AndroidChromeUser.PACKAGE, AndroidFirefoxUser.PACKAGE)) {
+			List<String> packages = new ArrayList<>(List.of(AndroidChromeUser.PACKAGE, AndroidFirefoxUser.PACKAGE));
+			for (AndroidApp app : AndroidApp.values()) {
+				packages.add(app.packageName);
+			}
+			for (String app : packages) {
 				androidShell("am", "force-stop", app);
 			}
 			androidShell("cmd", "connectivity", "airplane-mode", "disable");
 			androidShell("logcat", "-c");
-			log.info("Android emulator reused: app and browsers stopped, network on, logcat cleared");
+			log.info("Android emulator reused: apps and browsers stopped, network on, logcat cleared");
 		} else {
 			stopAndroidEmulator();
 			startAndroidEmulator();

@@ -1,0 +1,18 @@
+name: openvidu_e2e
+description: The simplest app with the LiveKit Flutter SDK, for the Android e2e tests of openvidu-test-e2e (OpenViduAndroidE2eTest)
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  livekit_client: 2.14.0
+  # The WebRTC plugin of livekit_client, at its version, to initialize it with software codecs
+  flutter_webrtc: any
+
+flutter:
+  uses-material-design: true

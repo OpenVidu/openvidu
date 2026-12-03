@@ -1,0 +1,25 @@
+{
+  "name": "openvidu-test-e2e-react-native-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The simplest app with the LiveKit React Native SDK, for the Android e2e tests of openvidu-test-e2e (OpenViduAndroidE2eTest)",
+  "dependencies": {
+    "@livekit/react-native": "3.2.0",
+    "@livekit/react-native-webrtc": "150.2.0",
+    "livekit-client": "2.26.2",
+    "react": "19.3.0",
+    "react-native": "0.88.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/preset-env": "^7.25.3",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native-community/cli-platform-android": "20.2.0",
+    "@react-native/babel-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1"
+  },
+  "engines": {
+    "node": ">= 22.11.0"
+  }
+}

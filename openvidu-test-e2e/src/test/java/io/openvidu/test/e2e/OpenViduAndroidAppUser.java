@@ -48,15 +48,41 @@ import io.openvidu.test.browsers.AndroidAppUser;
  * remote video, whose last ones give "visible" and "viewSize" (the size of its
  * views). "remoteEvents" counts the participant events of each remote
  * participant, by identity, also after it left.
+ *
+ * Or the simplest app of the React Native SDK or the Flutter SDK
+ * (src/test/resources/react-native-app, flutter-app), with the views "url",
+ * "token", "connect", "disconnect", "send_data", "camera", "microphone" and
+ * "status", whose status has the same fields as the native app's, with the
+ * name of the SDK and without the counters of the app's own audio and video
+ * processing ("frames", "samples", "level"...), which those SDKs do not give.
+ * What the app receives comes from the WebRTC stats only, as in the browsers:
+ *
+ * <pre>
+ * {"sdk":"flutter", "state":"CONNECTED", "identity":"...", "error":null,
+ *  "local":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false}, ...],
+ *  "remote":[{"identity":"...", "tracks":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false,
+ *    "subscribed":true, "inbound":{"codec":"video/VP8", "packetsReceived":..., "framesDecoded":...,
+ *    "frameWidth":..., "frameHeight":..., "decoderImplementation":"libvpx", ...}},
+ *    {"sid":"TR_...", "kind":"audio", ..., "inbound":{"codec":"audio/opus", "packetsReceived":...,
+ *    "totalSamplesDuration":..., "totalAudioEnergy":..., "audioLevel":..., ...}}]}],
+ *  "data":[{"from":"...", "topic":"...", "text":"..."}]}
+ * </pre>
  */
 public class OpenViduAndroidAppUser {
 
 	private static final long POLL_INTERVAL_MILLIS = 500;
 
 	private final AndroidAppUser appUser;
+	private final OpenViduTestE2e.AndroidApp app;
 
+	/** The native app */
 	public OpenViduAndroidAppUser(AndroidAppUser appUser) {
+		this(appUser, OpenViduTestE2e.AndroidApp.NATIVE);
+	}
+
+	public OpenViduAndroidAppUser(AndroidAppUser appUser, OpenViduTestE2e.AndroidApp app) {
 		this.appUser = appUser;
+		this.app = app;
 	}
 
 	public AndroidDriver getDriver() {
@@ -72,6 +98,15 @@ public class OpenViduAndroidAppUser {
 	public void connect(String livekitUrl, String token, String videoCodec, boolean simulcast) {
 		this.type("codec", videoCodec);
 		this.setSwitch("simulcast", simulcast);
+		this.connect(livekitUrl, token);
+	}
+
+	/**
+	 * Types the LiveKit URL and the access token and taps "Connect": the app then
+	 * publishes its camera and its microphone with the SDK's default options, and
+	 * the native app with those it has set
+	 */
+	public void connect(String livekitUrl, String token) {
 		this.type("url", livekitUrl);
 		this.type("token", token);
 		this.tap("connect");
@@ -101,11 +136,20 @@ public class OpenViduAndroidAppUser {
 
 	/** Taps a button of the app: "connect", "disconnect" or "send_data" */
 	public void tap(String id) {
-		this.view(id).click();
+		WebElement view = this.view(id);
+		if (this.app == OpenViduTestE2e.AndroidApp.FLUTTER) {
+			// The node of the identifier wraps the button's own, which takes the tap
+			view = view.findElement(AppiumBy.className("android.widget.Button"));
+		}
+		view.click();
 	}
 
 	public JsonObject getStatus() {
-		return JsonParser.parseString(this.view("status").getText()).getAsJsonObject();
+		WebElement status = this.view("status");
+		// Flutter gives the text of a widget as the description of its node
+		String json = this.app == OpenViduTestE2e.AndroidApp.FLUTTER ? status.getAttribute("content-desc")
+				: status.getText();
+		return JsonParser.parseString(json).getAsJsonObject();
 	}
 
 	/**
@@ -230,12 +274,21 @@ public class OpenViduAndroidAppUser {
 	 * it stops and resumes receiving the video.
 	 */
 	public static long remoteVideoInbound(JsonObject status, String identity, String field) {
-		JsonObject track = remoteTrack(status, identity, "video");
-		if (track == null || !track.has("inbound")) {
+		return (long) remoteInbound(status, identity, "video", field);
+	}
+
+	/**
+	 * A numeric field of the inbound-rtp WebRTC stats of the track of the given
+	 * kind of the remote participant ("packetsReceived", "totalSamplesDuration",
+	 * "totalAudioEnergy"...), or -1 if there are none yet
+	 */
+	public static double remoteInbound(JsonObject status, String identity, String kind, String field) {
+		JsonObject track = remoteTrack(status, identity, kind);
+		if (track == null || !track.has("inbound") || !track.get("inbound").isJsonObject()) {
 			return -1;
 		}
 		JsonElement value = track.getAsJsonObject("inbound").get(field);
-		return (value == null || value.isJsonNull()) ? -1 : value.getAsLong();
+		return (value == null || value.isJsonNull()) ? -1 : value.getAsDouble();
 	}
 
 	/**
@@ -249,11 +302,22 @@ public class OpenViduAndroidAppUser {
 	}
 
 	private WebElement view(String id) {
-		return this.getDriver().findElement(AppiumBy.id(OpenViduTestE2e.ANDROID_APP_PACKAGE + ":id/" + id));
+		if (this.app == OpenViduTestE2e.AndroidApp.NATIVE) {
+			return this.getDriver().findElement(AppiumBy.id(this.app.packageName + ":id/" + id));
+		}
+		// The testID of a React Native view and the semantics identifier of a Flutter
+		// widget are the resource-id of its node as they are, without the package
+		return this.getDriver()
+				.findElement(AppiumBy.androidUIAutomator("new UiSelector().resourceId(\"" + id + "\")"));
 	}
 
 	private void type(String id, String text) {
 		WebElement input = this.view(id);
+		if (this.app == OpenViduTestE2e.AndroidApp.FLUTTER) {
+			// Flutter takes the text that Appium sets only into a focused field: into any
+			// other, its node shows it but the app never gets it
+			input.click();
+		}
 		input.clear();
 		if (text != null && !text.isEmpty()) {
 			input.sendKeys(text);
