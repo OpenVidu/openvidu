@@ -272,7 +272,20 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.leave(0);
 	}
 
-	/** Both publish H.264, the codec Safari encodes and decodes in hardware. */
+	/**
+	 * Both publish H.264, the codec Safari encodes and decodes in hardware.
+	 *
+	 * VP8 and H.264 are the codecs a Safari participant can publish today. Safari
+	 * lists VP9 and AV1 too, but the server tells it not to use them, in the
+	 * client configuration of its answer to the join (pkg/clientconfiguration,
+	 * LiveKit's own rules): no VP9 publication for a Safari above 18.3, no AV1 in
+	 * either direction for any Safari. livekit-client then publishes VP8 where it
+	 * was asked for VP9. LiveKit has lifted the VP9 rule for livekit-client 2.13.1
+	 * and later (livekit/livekit#5171), after its release 1.13.11, which is the
+	 * one the server is built on: a VP9 test belongs here once the server has
+	 * that change. Safari can already receive VP9, from a publisher that is not
+	 * Safari, which these tests do not have.
+	 */
 	@Test
 	@DisplayName("Safari: H.264")
 	void safariH264Test() throws Exception {
