@@ -61,11 +61,11 @@ jobs:
     name: Safari E2E tests
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 90
-    # TEMPORARY: the same job five times, to measure how reliable the tests are
+    # TEMPORARY: the same job three times, to measure how reliable the tests are
     strategy:
       fail-fast: false
       matrix:
-        round: [1, 2, 3, 4, 5]
+        round: [1, 2, 3]
     env:
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
