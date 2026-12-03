@@ -78,6 +78,15 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	// The default names of the two testapp instances
 	private static final String[] PARTICIPANT = { "TestParticipant0", "TestParticipant1" };
 
+	// What the two participants of a test publish when the test is not about
+	// simulcast: a small video, a single layer, a few frames per second. The
+	// server of CI runs on an emulated CPU, where the single thread that forwards
+	// the media keeps up with few packets per second: with more it loses them, and
+	// the videos freeze
+	private static final int SMALL_VIDEO_WIDTH = 320;
+	private static final int SMALL_VIDEO_HEIGHT = 240;
+	private static final int LOW_FRAME_RATE = 10;
+
 	// A video that keeps decoding new frames at this rate is playing: a frozen one
 	// decodes none. Not MIN_FRAMES_DECODED_FPS: the emulated server of CI forwards
 	// too slowly for that now and then
@@ -261,6 +270,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.unpublishCamera(safari, 0, 1);
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnpublished", "RoomEvent", 1);
 		this.publishCamera(safari, 0, 3);
+		this.limitCameraFrameRate(0);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 3);
 		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 
@@ -355,7 +365,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
 		this.recordSignalConnections();
 		for (int i = 0; i < 2; i++) {
-			this.addPublisher(safari, true, true, false, false, true, true, null, null, null);
+			this.addPublisher(safari, true, false, false, false, true, true, SMALL_VIDEO_WIDTH, SMALL_VIDEO_HEIGHT, null);
 			if (codec != null) {
 				this.forceCodec(safari, i, codec);
 			}
@@ -365,7 +375,10 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		}
 		this.connect(0);
 		safari.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
+		this.limitCameraFrameRate(0);
 		this.connect(1);
+		safari.getEventManager().waitUntilEventReaches(1, "localTrackPublished", "RoomEvent", 2);
+		this.limitCameraFrameRate(1);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
 		safari.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
 		this.assertPeerConnections(safari, 0, single);
@@ -544,6 +557,18 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		} catch (Exception e) {
 			return "A join request gets no answer from the server: " + e;
 		}
+	}
+
+	/** The camera of the testapp instance captures LOW_FRAME_RATE frames per second from now on. */
+	private void limitCameraFrameRate(int instance) {
+		final Object frameRate = ((JavascriptExecutor) safari.getDriver()).executeAsyncScript(
+				"const done = arguments[arguments.length - 1];"
+						+ "const camera = [...window['room_' + arguments[0]].localParticipant.videoTrackPublications.values()][0];"
+						+ "const track = camera.track.mediaStreamTrack;"
+						+ "track.applyConstraints({ frameRate: arguments[1] })"
+						+ ".then(() => done(track.getSettings().frameRate), e => done('failed: ' + e));",
+				instance, LOW_FRAME_RATE);
+		log.info("Frame rate of the camera of {}: {}", PARTICIPANT[instance], frameRate);
 	}
 
 	/** Each plays the video of the other, with the given codec, and hears it. */
