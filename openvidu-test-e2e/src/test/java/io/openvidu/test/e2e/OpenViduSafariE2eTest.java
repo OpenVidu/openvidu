@@ -29,6 +29,9 @@ import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebElement;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
 import io.livekit.server.AccessToken;
 import io.livekit.server.RoomJoin;
 import io.livekit.server.RoomName;
@@ -197,24 +200,9 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	@DisplayName("Safari: simulcast layers")
 	void safariSimulcastTest() throws Exception {
 		log.info("Safari: simulcast layers");
-		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
-		this.setConnectionSettings(safari);
-		this.recordSignalConnections();
-		this.addPublisher(safari, false, true, false, false, true, true, null, null, null);
-		this.addSubscriber(safari, false);
-		this.connect(0);
-		safari.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
-		this.connect(1);
-		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
-		this.assertPeerConnections(safari, 0, true);
-		this.assertPeerConnections(safari, 1, true);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
+		this.joinPublisherAndSubscriber(false, false);
 
-		final List<VideoLayer> layers = this.getPublishedVideoTrackInfo(ROOM, PARTICIPANT[0]).getCodecs(0)
-				.getLayersList();
-		Assertions.assertTrue(layers.size() >= 2, "Simulcast layers of the camera of " + PARTICIPANT[0] + ": " + layers);
-		final int low = layers.stream().filter(layer -> layer.getQuality() == VideoQuality.LOW)
-				.mapToInt(VideoLayer::getWidth).findFirst().orElseThrow();
+		final int low = this.lowestLayerWidth();
 
 		// With no layer asked for, the subscriber gets the highest the server can send it
 		this.waitUntilSubscriberVideoIsWiderThan(low, "before asking for any layer");
@@ -222,6 +210,33 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.waitUntilSubscriberFrameWidthIs(safari, this.remoteVideo(1), low);
 		this.selectSubscriberVideoQuality(safari, instance(1), "HIGH");
 		this.waitUntilSubscriberVideoIsWiderThan(low, "after asking for HIGH");
+
+		this.leave(1);
+		this.leave(0);
+	}
+
+	/**
+	 * What an application has by default, adaptive stream and dynacast. A Safari
+	 * participant publishes its camera with simulcast and dynacast, and another
+	 * one subscribes to it with adaptive stream. The video element of the testapp
+	 * is small, so the subscriber gets the lowest layer and the publisher stops
+	 * encoding the highest, which nobody needs. Once the element is made bigger,
+	 * the subscriber gets a wider layer, which the publisher encodes again.
+	 */
+	@Test
+	@DisplayName("Safari: adaptive stream and dynacast")
+	void safariAdaptiveStreamAndDynacastTest() throws Exception {
+		log.info("Safari: adaptive stream and dynacast");
+		this.joinPublisherAndSubscriber(true, true);
+
+		final int low = this.lowestLayerWidth();
+		this.waitUntilSubscriberFrameWidthIs(safari, this.remoteVideo(1), low);
+		this.waitUntilPublisherEncodesHighestLayer(false);
+
+		this.changeElementSize(safari, this.remoteVideo(1), 640, 480);
+		this.scrollIntoView(this.remoteVideo(1));
+		this.waitUntilSubscriberVideoIsWiderThan(low, "after making its video element bigger");
+		this.waitUntilPublisherEncodesHighestLayer(true);
 
 		this.leave(1);
 		this.leave(0);
@@ -293,10 +308,10 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		final int attempts = 10;
 		for (int attempt = 1; attempt <= attempts; attempt++) {
 			final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("safari");
-			this.setConnectionSettings(user);
 			boolean published = false;
 			try {
 				this.addPublisher(user, true, true, false, false, true, true, null, null, null);
+				this.setConnectionSettings(user);
 				this.waitAndClick(user, instance(0) + " .connect-btn");
 				user.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2, 12, false);
 				published = true;
@@ -333,7 +348,6 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 */
 	private void joinTwoParticipants(boolean single, String codec) throws Exception {
 		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
-		this.setConnectionSettings(safari);
 		this.recordSignalConnections();
 		for (int i = 0; i < 2; i++) {
 			this.addPublisher(safari, true, true, false, false, true, true, null, null, null);
@@ -359,6 +373,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * fails at once with what the server answers to a join request at that moment.
 	 */
 	private void connect(int instance) throws Exception {
+		this.setConnectionSettings(safari);
 		this.waitAndClick(safari, instance(instance) + " .connect-btn");
 		final long deadline = System.currentTimeMillis() + 40000;
 		while (System.currentTimeMillis() < deadline) {
@@ -377,29 +392,36 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Writes the server's URL, API key and API secret in the page through the page
-	 * itself, and checks them. The harness types them, and in Safari the typed
-	 * text now and then ends up wrong: the testapp then signs its token with an
-	 * API key the server does not know, which answers 401 "invalid API key".
+	 * itself, right before a participant connects, and checks them. The harness
+	 * types them when it opens the testapp, and in Safari the API key now and then
+	 * is not what it typed by the time a participant connects: the testapp then
+	 * signs its token with an API key the server does not know, which answers 401
+	 * "invalid API key".
 	 */
 	private void setConnectionSettings(OpenViduTestappUser user) {
-		final List<?> typed = (List<?>) ((JavascriptExecutor) user.getDriver()).executeScript("""
+		final List<?> found = (List<?>) ((JavascriptExecutor) user.getDriver()).executeScript("""
 				const set = (id, value) => {
 					const input = document.getElementById(id);
-					const typed = input.value;
-					Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
-					input.dispatchEvent(new Event('input', { bubbles: true }));
+					const found = input.value;
+					if (found !== value) {
+						Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+					}
 					if (input.value !== value) {
 						throw new Error('Could not set ' + id);
 					}
-					return typed === value;
+					return found;
 				};
-				return [set('livekit-url', arguments[0]), set('livekit-api-key', arguments[1]),
-						set('livekit-api-secret', arguments[2])];
+				const url = set('livekit-url', arguments[0]);
+				const key = set('livekit-api-key', arguments[1]);
+				const secret = set('livekit-api-secret', arguments[2]);
+				return [url, key, secret === arguments[2]];
 				""", LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
-		if (typed.contains(false)) {
-			log.warn("Safari had not kept what the harness typed in the connection settings"
-					+ " (URL right: {}, API key right: {}, API secret right: {}): they are set now", typed.get(0),
-					typed.get(1), typed.get(2));
+		if (!LIVEKIT_URL.equals(found.get(0)) || !LIVEKIT_API_KEY.equals(found.get(1))
+				|| !Boolean.TRUE.equals(found.get(2))) {
+			log.warn("The connection settings of the page were not what the harness typed (URL: \"{}\","
+					+ " API key: \"{}\", API secret right: {}): they are set now", found.get(0), found.get(1),
+					found.get(2));
 		}
 	}
 
@@ -489,6 +511,83 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	private void leave(int instance) throws Exception {
 		this.waitAndClick(safari, instance(instance) + " .disconnect-btn");
 		safari.getEventManager().waitUntilEventReaches(instance, "disconnected", "RoomEvent", 1);
+	}
+
+	/**
+	 * TestParticipant0 publishes a camera with simulcast and a microphone, and
+	 * TestParticipant1 only subscribes to them, both with a single peer connection.
+	 * Only one publishes so that the machine has CPU left to encode more than the
+	 * lowest layer: with two, Safari sent nothing else on the runners of CI.
+	 */
+	private void joinPublisherAndSubscriber(boolean dynacast, boolean adaptiveStream) throws Exception {
+		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
+		this.recordSignalConnections();
+		this.addPublisher(safari, false, true, dynacast, false, true, true, null, null, null);
+		this.addSubscriber(safari, adaptiveStream);
+		this.connect(0);
+		safari.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
+		this.connect(1);
+		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertPeerConnections(safari, 0, true);
+		this.assertPeerConnections(safari, 1, true);
+		// Adaptive stream sends nothing to a video element out of the page's view
+		this.scrollIntoView(this.remoteVideo(1));
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
+		this.waitUntilRemoteAudioIsAudible(safari, 1, PARTICIPANT[0]);
+	}
+
+	private void scrollIntoView(WebElement element) {
+		((JavascriptExecutor) safari.getDriver()).executeScript("arguments[0].scrollIntoView({ block: 'center' });",
+				element);
+	}
+
+	/** The width of the lowest simulcast layer of the camera of TestParticipant0, as the server has it. */
+	private int lowestLayerWidth() throws Exception {
+		final List<VideoLayer> layers = this.getPublishedVideoTrackInfo(ROOM, PARTICIPANT[0]).getCodecs(0)
+				.getLayersList();
+		Assertions.assertTrue(layers.size() >= 2, "Simulcast layers of the camera of " + PARTICIPANT[0] + ": " + layers);
+		return layers.stream().filter(layer -> layer.getQuality() == VideoQuality.LOW).mapToInt(VideoLayer::getWidth)
+				.findFirst().orElseThrow();
+	}
+
+	/**
+	 * Waits until TestParticipant0 encodes the highest layer of its camera, or
+	 * until it stops: its count of encoded frames grows, or does not, over 3
+	 * seconds. Dynacast stops and resumes a layer some seconds after the last
+	 * subscriber stops needing it or the first one needs it.
+	 */
+	private void waitUntilPublisherEncodesHighestLayer(boolean encodes) throws Exception {
+		final WebElement camera = safari.getDriver().findElement(By.cssSelector(instance(0) + " video.local"));
+		final long deadline = System.currentTimeMillis() + 60000;
+		long previous = this.framesEncodedOfHighestLayer(camera);
+		while (System.currentTimeMillis() < deadline) {
+			Thread.sleep(3000);
+			final long current = this.framesEncodedOfHighestLayer(camera);
+			if ((current > previous) == encodes) {
+				this.closeInfoDialog();
+				log.info("{} {} the highest layer of its camera", PARTICIPANT[0],
+						encodes ? "encodes" : "does not encode");
+				return;
+			}
+			previous = current;
+		}
+		final String sent = this.getLayersAsString(safari, camera).replaceAll("\\s+", " ");
+		this.closeInfoDialog();
+		Assertions.fail("After a minute, " + PARTICIPANT[0] + (encodes ? " does not encode" : " still encodes")
+				+ " the highest layer of its camera. Layers it sends: " + sent);
+	}
+
+	/** Frames encoded so far of the layer with rid "f", or -1 if the stats have no such layer. */
+	private long framesEncodedOfHighestLayer(WebElement camera) {
+		for (JsonElement layer : this.getLayersAsJsonArray(safari, camera)) {
+			final JsonObject stats = layer.getAsJsonObject();
+			if (stats.has("rid") && !stats.get("rid").isJsonNull() && "f".equals(stats.get("rid").getAsString())) {
+				return stats.has("framesEncoded") && !stats.get("framesEncoded").isJsonNull()
+						? stats.get("framesEncoded").getAsLong()
+						: -1;
+			}
+		}
+		return -1;
 	}
 
 	/**
