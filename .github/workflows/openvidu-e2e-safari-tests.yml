@@ -163,15 +163,26 @@ jobs:
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
         run: |
+          # Who uses the CPU while the tests run, every 20 seconds: the emulated server is slow
+          # when the runner is, and this tells that apart from a failure of the tests
+          nohup bash -c 'while true; do echo "$(date +%T) $(top -l 2 -n 5 -o cpu -stats command,cpu | tail -5 | awk "{printf \"%s=%s \", \$1, \$NF}")"; sleep 20; done' \
+            > "$RUNNER_TEMP/cpu.log" 2>&1 &
+          set +e
           mvn -B -Dtest="$TESTS" \
             -DAPP_URL=http://localhost:4200/ \
             -DLIVEKIT_URL=ws://localhost:7880/ \
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
-            test
+            test | tee "$RUNNER_TEMP/tests.log"
+          result=${PIPESTATUS[0]}
+          # What a slow runner kept the tests from checking, or made them do twice
+          grep -o "NOT CHECKED on this machine: [^.]*\|SERVER TOO SLOW, joining again" "$RUNNER_TEMP/tests.log" | sort | uniq -c |
+            while read -r count what; do echo "::warning::$what ($count)"; done
+          exit "$result"
 
       - name: State of the containers
         if: always()
         run: |
+          cat "$RUNNER_TEMP/cpu.log" 2>/dev/null || true
           command -v docker >/dev/null || exit 0
           docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
 
