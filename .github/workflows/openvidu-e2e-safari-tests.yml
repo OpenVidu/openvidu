@@ -16,13 +16,17 @@
 # Safari is the only browser: macOS asks in a dialog whether any other may reach the local
 # network, where the virtual machine is, and a workflow cannot answer it.
 #
-# The tests run on two runners at once, with two versions of macOS, and must pass on at least
-# one: the workflow fails when they pass on none, which is what a broken server or testapp
-# gives, and warns when they pass on one only. A single runner is not enough to tell: GitHub
-# now and then assigns none to a macOS job and cancels it after 15 minutes, and an emulated
-# server is as fast as the runner it gets. The tests publish small, slow videos wherever they
-# are not about simulcast, because the server forwards the media on a single thread, which on
-# an emulated CPU loses packets when they come fast.
+# The tests run on two versions of macOS, so of Safari, and must pass on both. Each has two
+# tries, the second on a new runner and only when the first did not pass: GitHub now and then
+# assigns no runner to a macOS job and cancels it after 15 minutes, and an emulated server is
+# as fast as the runner it gets, which on some nights is not enough for media to flow. For the
+# same reason a test that fails is run once more on the same runner. Nothing of this hides a
+# failure: the job "Safari E2E tests" gives the verdict and says which runner needed its second
+# try, and each job says which test passed on its second run only.
+#
+# The tests publish small, slow videos wherever they are not about simulcast, because the
+# server forwards the media on a single thread, which on an emulated CPU loses packets when
+# they come fast.
 #
 # Never print the logs of the deployment's containers here: this repository is public.
 name: OpenVidu E2E Safari tests
@@ -62,18 +66,18 @@ jobs:
     name: Safari E2E tests on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    # The job "Safari E2E tests" below gives the verdict
+    # The job "Safari E2E tests" below gives the verdict, after a second try where it is due
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         runner: [macos-15, macos-26]
-    env:
+    env: &safari-env
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
-    steps:
+    steps: &safari-steps
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -87,7 +91,9 @@ jobs:
           # QEMU, because the runner has no hardware virtualization for Colima's default driver
           # With an address of its own, which the browsers reach directly for the media:
           # Colima forwards the published TCP ports to localhost, not the UDP ones
-          colima start --vm-type qemu --cpu 3 --memory 4 --disk 30 --network-address
+          # 2 GB, which the three services have to spare: the runner has 7 for the virtual
+          # machine, Safari and the tests, and the machine keeps all the memory it once used
+          colima start --vm-type qemu --cpu 3 --memory 2 --disk 30 --network-address
           VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
           [ -n "$VM_IP" ] || { echo "The Colima virtual machine has no address"; exit 1; }
           git clone -q --depth 1 -b development https://github.com/OpenVidu/openvidu-local-deployment.git "$RUNNER_TEMP/deployment"
@@ -97,6 +103,10 @@ jobs:
           # Without analytics, so without MongoDB: one image less to pull and one service less
           # to emulate. --no-deps, because the server's service depends on it
           yq e -i '.openvidu.rtc.engine = strenv(RTC_ENGINE) | .openvidu.analytics.enabled = false' livekit.yaml
+          # Redis writes nothing to disk: every signal message of the server goes through it,
+          # and it stops answering while a write to the emulated disk is late
+          sed -i '' 's/--appendonly yes/--appendonly no --save ""/' docker-compose.yaml
+          grep -q -- '--appendonly no --save ""' docker-compose.yaml || echo "Redis still writes to disk: its command changed"
           docker compose up -d --quiet-pull --no-deps caddy-proxy redis openvidu
           for i in $(seq 1 100); do
             code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
@@ -165,19 +175,29 @@ jobs:
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
         run: |
-          # Who uses the CPU while the tests run, every 20 seconds: the emulated server is slow
-          # when the runner is, and this tells that apart from a failure of the tests
+          # What the runner and the virtual machine are short of while the tests run, every 20
+          # seconds: the CPU of the runner by process, its memory, and the CPU, the memory and
+          # the waits for the disk inside the virtual machine. The emulated server is slow when
+          # the runner is, and this tells that apart from a failure of the tests
           cat > "$RUNNER_TEMP/cpu.sh" <<'EOF'
           while true; do
-            ps -A -o %cpu=,comm= | awk -v now="$(date +%T)" '
+            host=$(ps -A -o %cpu=,comm= | awk -v now="$(date +%T)" '
               /qemu-system/ { qemu += $1 } /WebKit|Safari/ { safari += $1 } /java/ { java += $1 } { all += $1 }
-              END { printf "%s qemu %d Safari %d java %d all %d\n", now, qemu, safari, java, all }'
+              END { printf "%s qemu %d Safari %d java %d all %d", now, qemu, safari, java, all }')
+            swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{ print $6 }')
+            free=$(memory_pressure 2>/dev/null | awk '/free percentage/ { print $NF }')
+            # At most 10 seconds for the virtual machine to answer
+            vm=$(perl -e 'alarm 10; exec @ARGV' colima ssh -- vmstat 1 2 </dev/null 2>/dev/null | tail -1 |
+              awk '{ printf "running %s blocked %s free %dM swapped in %s out %s user %s system %s idle %s waiting %s", $1, $2, $4 / 1024, $7, $8, $13, $14, $15, $16 }')
+            echo "$host | host: swap used $swap, memory free $free | vm: ${vm:-no answer}"
             sleep 20
           done
           EOF
           nohup bash "$RUNNER_TEMP/cpu.sh" > "$RUNNER_TEMP/cpu.log" 2>&1 &
           set +e
+          # A test that fails is run once more: it only fails the job when it fails twice
           mvn -B -Dtest="$TESTS" \
+            -Dsurefire.rerunFailingTestsCount=1 \
             -DAPP_URL=http://localhost:4200/ \
             -DLIVEKIT_URL=ws://localhost:7880/ \
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
@@ -186,6 +206,9 @@ jobs:
           # What a slow runner kept the tests from checking, or made them do twice
           grep -o "NOT CHECKED on this machine: [^.]*\|SERVER TOO SLOW, joining again" "$RUNNER_TEMP/tests.log" | sort | uniq -c |
             while read -r count what; do echo "::warning::$what ($count)"; done
+          # Surefire lists as [WARNING] the tests that failed and then passed
+          grep -o '^\[WARNING\] io\.openvidu[A-Za-z0-9_.]*' "$RUNNER_TEMP/tests.log" | sort -u |
+            while read -r level test; do echo "::warning::PASSED ON ITS SECOND RUN ONLY: ${test##*.}"; done
           exit "$result"
 
       - name: State of the containers
@@ -196,44 +219,89 @@ jobs:
           docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
 
       - name: Upload the test reports
-        if: failure()
+        # Also of a job that passed: a test that passed on its second run left its screenshots
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openvidu-e2e-safari-tests-reports-${{ matrix.runner }}
+          name: openvidu-e2e-safari-tests-reports-${{ github.job }}-${{ matrix.runner }}
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
           if-no-files-found: ignore
 
-  verdict:
-    name: Safari E2E tests
+  second-try-plan:
+    name: Runners that need a second try
     needs: safari-e2e
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
+    outputs:
+      runners: ${{ steps.plan.outputs.runners }}
     steps:
-      - name: The tests passed on at least one runner
+      - name: The runners where the tests did not pass
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # The step that runs the tests, in each job of this attempt: a job that got no runner
           # has no such step
+          runners=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name | test("^Safari E2E tests on [a-z0-9.-]+$")) |
+              select(([.steps[]? | select(.name == "Run the Safari tests") | .conclusion][0] // "not run") != "success") |
+              .name | sub("Safari E2E tests on "; "")' | jq -R . | jq -sc .)
+          echo "Second try on: $runners"
+          echo "runners=$runners" >> "$GITHUB_OUTPUT"
+
+  safari-e2e-again:
+    name: Safari E2E tests on ${{ matrix.runner }}, second try
+    needs: second-try-plan
+    if: ${{ !cancelled() && needs.second-try-plan.outputs.runners != '[]' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.second-try-plan.outputs.runners) }}
+    env: *safari-env
+    steps: *safari-steps
+
+  verdict:
+    name: Safari E2E tests
+    needs: [safari-e2e, second-try-plan, safari-e2e-again]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: The tests passed on every runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # One line per runner: the step that runs the tests in its first job and, when there
+          # was one, in its second
           results=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | startswith("Safari E2E tests on ")) |
-              "\(.name | sub("Safari E2E tests on "; "")): \([.steps[]? | select(.name == "Run the Safari tests") | .conclusion][0] // "not run")"')
+            --jq '.jobs[] | select(.name | test("^Safari E2E tests on [a-z0-9.-]+(, second try)?$")) |
+              {runner: (.name | sub("Safari E2E tests on "; "") | sub(", second try"; "")),
+               second: (.name | endswith(", second try")),
+               tests: ([.steps[]? | select(.name == "Run the Safari tests") | .conclusion][0] // "not run")}' |
+            jq -rs 'group_by(.runner)[] |
+              .[0].runner + ": " + (sort_by(.second) | map((if .second then "second try " else "" end) + .tests) | join(", "))')
           echo "$results"
           {
             echo "### Safari E2E tests"
             echo "$results" | sed 's/^/- /'
           } >> "$GITHUB_STEP_SUMMARY"
-          passed=$(grep -c ': success$' <<<"$results" || true)
-          other=$(grep -v ': success$' <<<"$results" | paste -sd ',' - | sed 's/,/, /g' || true)
-          if [ "$passed" -eq 0 ]; then
-            echo "::error::The Safari tests passed on no runner ($other)"
-            exit 1
+          [ -n "$results" ] || { echo "::error::No job ran the Safari tests"; exit 1; }
+          failed=$(grep -v 'success$' <<<"$results" | paste -sd ';' - | sed 's/;/; /g' || true)
+          again=$(grep 'second try success$' <<<"$results" | paste -sd ';' - | sed 's/;/; /g' || true)
+          if [ -n "$again" ]; then
+            echo "::warning::The Safari tests needed a second runner ($again)"
           fi
-          if [ -n "$other" ]; then
-            echo "::warning::The Safari tests passed on one runner only ($other)"
+          if [ -n "$failed" ]; then
+            echo "::error::The Safari tests did not pass ($failed)"
+            exit 1
           fi

@@ -94,7 +94,8 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final long SAFARI_MIN_VIDEO_FPS = 1;
 
 	// These tests cannot be reproduced without a Mac: a failed one leaves pictures
-	// of the screen and of the page, taken before Safari is closed
+	// of the screen and of the page, taken before Safari is closed, and logs what
+	// each participant was sending and receiving
 	private static final Path SCREENSHOTS_DIR = Path.of("target", "safari-screenshots").toAbsolutePath();
 
 	private OpenViduTestappUser safari;
@@ -103,8 +104,9 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static boolean serverWarmedUp = false;
 
 	@RegisterExtension
-	final TestExecutionExceptionHandler screenshotsOfFailedTest = (context, throwable) -> {
+	final TestExecutionExceptionHandler evidenceOfFailedTest = (context, throwable) -> {
 		this.saveScreenshots(context.getRequiredTestMethod().getName());
+		this.logMedia(context.getRequiredTestMethod().getName());
 		throw throwable;
 	};
 
@@ -174,6 +176,8 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 1);
 			this.waitAndClick(safari, camera);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackUnmuted", "RoomEvent", 1);
+			// An unmuted camera is a new capture, at the camera's own frame rate
+			this.limitCameraFrameRate(publisher);
 			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber), SAFARI_MIN_VIDEO_FPS);
 			this.setMicrophoneEnabled(publisher, false);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 2);
@@ -761,6 +765,76 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			return "Diagnostics: " + ((JavascriptExecutor) safari.getDriver()).executeAsyncScript(script, PARTICIPANT[0]);
 		} catch (Exception e) {
 			return "Diagnostics: unavailable (" + e.getMessage() + ")";
+		}
+	}
+
+	/**
+	 * Logs what each participant of a failed test sends and receives, twice, 3
+	 * seconds apart: whether a video that does not play is not being sent, is lost
+	 * on its way or is not decoded. Counters only, as the page has them.
+	 */
+	private void logMedia(String test) {
+		if (safari == null) {
+			return;
+		}
+		final String script = """
+				const done = arguments[arguments.length - 1];
+				const snapshot = async () => {
+					const out = {};
+					for (const i of [0, 1]) {
+						const room = window['room_' + i];
+						if (!room || !room.localParticipant) {
+							continue;
+						}
+						const me = { room: room.state };
+						for (const publication of room.localParticipant.trackPublications.values()) {
+							const track = publication.track;
+							if (!track || !track.sender) {
+								continue;
+							}
+							const sent = { muted: publication.isMuted, capture: track.mediaStreamTrack.readyState };
+							(await track.sender.getStats()).forEach(s => {
+								if (s.type === 'outbound-rtp') {
+									sent[s.rid || 'rtp'] = [s.packetsSent, s.framesEncoded, s.qualityLimitationReason,
+										s.nackCount, s.pliCount].filter(v => v !== undefined).join('/');
+								}
+								if (s.type === 'candidate-pair' && s.availableOutgoingBitrate !== undefined) {
+									me.availableOutgoingBitrate = Math.round(s.availableOutgoingBitrate);
+								}
+							});
+							me['sends ' + publication.kind] = sent;
+						}
+						for (const remote of room.remoteParticipants.values()) {
+							for (const publication of remote.trackPublications.values()) {
+								const track = publication.track;
+								const received = { muted: publication.isMuted, subscribed: !!track };
+								if (track && track.receiver) {
+									(await track.receiver.getStats()).forEach(s => {
+										if (s.type === 'inbound-rtp') {
+											received.rtp = [s.packetsReceived, s.packetsLost, s.framesReceived,
+												s.framesDecoded, s.nackCount, s.pliCount].filter(v => v !== undefined).join('/');
+										}
+									});
+								}
+								me['receives ' + publication.kind] = received;
+							}
+						}
+						out[room.localParticipant.identity] = me;
+					}
+					return out;
+				};
+				(async () => {
+					const first = await snapshot();
+					await new Promise(resolve => setTimeout(resolve, 3000));
+					return JSON.stringify({ first, after3s: await snapshot() });
+				})().then(done, e => done('unavailable: ' + e));
+				""";
+		try {
+			log.info("Media of the failed test {} (sent: packets/frames encoded/limited by/NACKs/PLIs; received:"
+					+ " packets/lost/frames/decoded/NACKs/PLIs): {}", test,
+					((JavascriptExecutor) safari.getDriver()).executeAsyncScript(script));
+		} catch (Exception e) {
+			log.warn("Could not log the media of the failed test {}: {}", test, e.getMessage());
 		}
 	}
 
