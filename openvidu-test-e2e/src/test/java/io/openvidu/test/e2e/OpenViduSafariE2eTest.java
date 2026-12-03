@@ -71,6 +71,11 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	// The default names of the two testapp instances
 	private static final String[] PARTICIPANT = { "TestParticipant0", "TestParticipant1" };
 
+	// A video that keeps decoding new frames at this rate is playing: a frozen one
+	// decodes none. Not MIN_FRAMES_DECODED_FPS: against the emulated server of CI a
+	// video now and then plays at 1 or 2 frames per second for its first seconds
+	private static final long SAFARI_MIN_VIDEO_FPS = 1;
+
 	// These tests cannot be reproduced without a Mac: a failed one leaves pictures
 	// of the screen and of the page, taken before Safari is closed
 	private static final Path SCREENSHOTS_DIR = Path.of("target", "safari-screenshots").toAbsolutePath();
@@ -152,7 +157,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 1);
 			this.waitAndClick(safari, camera);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackUnmuted", "RoomEvent", 1);
-			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber));
+			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber), SAFARI_MIN_VIDEO_FPS);
 			this.setMicrophoneEnabled(publisher, false);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 2);
 			this.setMicrophoneEnabled(publisher, true);
@@ -249,14 +254,14 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnpublished", "RoomEvent", 1);
 		this.publishCamera(safari, 0, 3);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 3);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 
 		// TestParticipant1 unsubscribes from that video and subscribes to it again
 		this.waitAndClick(safari, instance(1) + " .toggle-video-subscribed");
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnsubscribed", "ParticipantEvent", 2);
 		this.waitAndClick(safari, instance(1) + " .toggle-video-subscribed");
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 4);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 
 		// And loses its signal connection and resumes the session
 		this.simulateScenario(safari, 1, "signal-reconnect", 1);
@@ -411,7 +416,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	/** Each plays the video of the other, with the given codec, and hears it. */
 	private void assertMediaBothWays(String codec) throws Exception {
 		for (int subscriber = 0; subscriber < 2; subscriber++) {
-			this.waitUntilSubscriberDecodes(safari, subscriber, codec);
+			this.waitUntilSubscriberDecodes(safari, subscriber, codec, 0, SAFARI_MIN_VIDEO_FPS);
 			this.waitUntilRemoteAudioIsAudible(safari, subscriber, PARTICIPANT[1 - subscriber]);
 		}
 	}
@@ -443,7 +448,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.assertPeerConnections(safari, 1, true);
 		// Adaptive stream sends nothing to a video element out of the page's view
 		this.scrollIntoView(this.remoteVideo(1));
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
 		this.waitUntilRemoteAudioIsAudible(safari, 1, PARTICIPANT[0]);
 	}
 
