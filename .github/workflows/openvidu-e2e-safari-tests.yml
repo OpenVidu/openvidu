@@ -84,22 +84,15 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/start-deployment.sh" <<'EOF'
           set -euo pipefail
-          # What the runner image keeps busy in the background: the Spotlight index and the
-          # disk images of the iOS simulators took up to half of one of its three processors
-          sudo mdutil -a -i off > /dev/null 2>&1 || true
-          for label in $(sudo launchctl list | awk '/simdiskimaged/ { print $3 }'); do
-            sudo launchctl bootout "system/$label" || true
-          done
           brew install colima docker qemu lima-additional-guestagents
           # QEMU, because the runner has no hardware virtualization for Colima's default driver
-          # With an address of its own, which Safari and the tests reach directly: Colima
-          # forwards TCP ports to localhost, not the UDP ones of the media
+          # With an address of its own, which Safari reaches directly for the media: Colima
+          # forwards TCP ports to localhost, not UDP ones
           # 2 GB, which the server has to spare: the runner has 7 for the virtual machine,
           # Safari and the tests, and the machine keeps all the memory it once used
           colima start --vm-type qemu --cpu 3 --memory 2 --disk 30 --network-address
           VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
           [ -n "$VM_IP" ] || { echo "The Colima virtual machine has no address"; exit 1; }
-          echo "$VM_IP" > "$RUNNER_TEMP/vm-ip"
           # The server alone, on the network of the virtual machine: no published ports, so
           # no proxy process and no address translation for each of them
           cat > "$RUNNER_TEMP/livekit.yaml" <<CONFIG
@@ -121,26 +114,11 @@ jobs:
             -e NODE_IP="$VM_IP" -e LIVEKIT_OPENVIDU_NODE_PRIVATE_IP="$VM_IP" \
             -e LIVEKIT_CONFIG="$(cat "$RUNNER_TEMP/livekit.yaml")" \
             docker.io/openvidu/openvidu-server-pro:main
+          # Colima forwards the server's port to localhost, where the tests and Safari find it
           for i in $(seq 1 100); do
-            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://$VM_IP:7880/rtc/validate" || true)
+            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
             if [ "$code" = 401 ]; then
               echo "The server answers"
-              # Lima's guest agent looks for listening ports every 3 seconds, to forward them
-              # to localhost: it took a whole emulated processor, more than the server and
-              # its media worker together, when the deployment published a hundred UDP ports.
-              # Nothing needs it from here on: the tests reach the server at the address of
-              # the virtual machine
-              colima ssh -- sudo systemctl stop lima-guestagent < /dev/null ||
-                echo "Lima's guest agent is still running"
-              # The tests call the server API themselves, and macOS keeps their JVM out of
-              # the local network, where the virtual machine is: a port of localhost for them
-              if [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)" != 401 ]; then
-                colima ssh-config > "$RUNNER_TEMP/ssh-config"
-                ssh -F "$RUNNER_TEMP/ssh-config" -f -N -o ExitOnForwardFailure=yes -L 7880:127.0.0.1:7880 \
-                  "$(awk '/^Host / { print $2; exit }' "$RUNNER_TEMP/ssh-config")" < /dev/null
-              fi
-              code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
-              [ "$code" = 401 ] || { echo "The server does not answer on localhost (HTTP code: $code)"; exit 1; }
               exit 0
             fi
             sleep 3
@@ -239,12 +217,10 @@ jobs:
             > "$RUNNER_TEMP/vm.log" 2>&1 &
           set +e
           # A test that fails is run once more: it only fails the job when it fails twice
-          # Safari reaches the server at the address of the virtual machine, the tests on localhost
           mvn -B -Dtest="$TESTS" \
             -Dsurefire.rerunFailingTestsCount=1 \
             -DAPP_URL=http://localhost:4200/ \
             -DLIVEKIT_URL=ws://localhost:7880/ \
-            -DTESTAPP_LIVEKIT_URL="ws://$(cat "$RUNNER_TEMP/vm-ip"):7880/" \
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
             test | tee "$RUNNER_TEMP/tests.log"
           result=${PIPESTATUS[0]}
