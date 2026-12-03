@@ -183,8 +183,8 @@ this test environment:
   the libraries of `app/build.gradle.kts`;
 - `docker`: the base images of `docker/openvidu-test-e2e-android` (Ubuntu, LTS
   releases only, and the Node.js image Appium's runtime is copied from);
-- `npm`: Appium and its UiAutomator2 driver, which the image installs with
-  `npm ci` from its `appium/package.json` and `package-lock.json`.
+- `npm`: Appium with its UiAutomator2 and Gecko drivers, which the image installs
+  with `npm ci` from its `appium/package.json` and `package-lock.json`.
 
 The Appium Java client of `openvidu-test-browsers` is not in that pull request: a
 project in a multi-ecosystem group only gets updates of the dependencies its
@@ -199,7 +199,9 @@ the image, which are bumped by hand: its `CMDLINE_TOOLS` argument, and its `API`
 argument, which sets the platform, build tools and system image (a new API level
 also means `compileSdk` / `targetSdk` here and a new image tag, the Android
 version: `16` for API 36, in `create_image.sh` and `OpenViduTestE2e#ANDROID_IMAGE`).
-The emulator and the platform tools are the latest at each build of the image.
+The same goes for the browsers' `GECKODRIVER` argument (see "Chrome and Firefox
+for Android" below). The emulator, the platform tools, Chrome and Firefox are the
+latest at each build of the image.
 
 How the tests run it, all in the image `openvidu/openvidu-test-e2e-android`
 (`docker/openvidu-test-e2e-android`, which carries the JDK and the Android SDK
@@ -216,9 +218,10 @@ platform as well as the emulator and Appium):
    waits for the image's health check (booted, animations off, Appium answering
    on `:4723`; about a minute) and installs the APK with every permission
    granted (`adb install -r -g`). Every test then opens an Appium session on the
-   app. When an earlier test used the emulator, it first kills the app's
-   process, turns the network back on (the reconnection test turns it off) and
-   clears the logcat, so each test starts with a fresh app. After a failed test
+   app. When an earlier test used the emulator (the browser test below shares
+   it), it first kills the app's and the browsers' processes, turns the network
+   back on (the reconnection test turns it off) and clears the logcat, so each
+   test starts with a fresh app. After a failed test
    the next one boots a new emulator, and the last test stops it. The tests are
    skipped on a host without KVM: there the emulator would need tens of minutes
    to boot.
@@ -240,6 +243,120 @@ as `-DANDROID_IMAGE`).
 To build it on a developer machine, run `./gradlew assembleDebug` with a JDK 17
 or newer and `ANDROID_HOME` pointing to an Android SDK with platform 36, or
 open the directory in Android Studio.
+
+## Chrome and Firefox for Android
+
+The `androidBrowser*` tests of `OpenViduAndroidE2eTest` open openvidu-testapp in
+Chrome or Firefox for Android in the same emulator, and in desktop Chrome, each
+in a Room with the other, so that a change to the server or to livekit-client
+that breaks those browsers shows up. Each runs once per browser (the SVC one with
+Chrome only):
+
+- `androidBrowserTest`: the basics, with the testapp's defaults (camera and
+  microphone, VP8, adaptive stream, dynacast, a single peer connection). The
+  page runs in that browser (its user agent), both join and publish their camera
+  and microphone, the server has both with their two tracks, each decodes the
+  other's video (1 frame per second or more, `ANDROID_MIN_VIDEO_FPS`) and hears
+  the other's audio, and when the Android browser leaves, desktop Chrome and the
+  server see it go.
+- `androidBrowserCodecsTest`: every video codec the browser sends and receives.
+  Neither publishes at first; then each in turn publishes a track with one codec
+  (no backup codec, no simulcast, L3T3_KEY for VP9 and AV1), which the other
+  must decode with it. Chrome for Android sends and receives VP8, H.264, VP9 and
+  AV1. Firefox for Android sends VP8 only (livekit-client publishes VP9 and AV1
+  as VP8 in Firefox, and the server's client configuration turns H.264 off for
+  Firefox for Android publishers) and receives VP8, H.264 and VP9 (the server
+  turns AV1 off for Firefox).
+- `androidBrowserDataTest`: a reliable and a lossy data message each way, with
+  the testapp's buttons, over the PeerConnection that carries their camera and
+  microphone, and a data track each way (published, three frames received with
+  the right payload, unpublished). A lossy message is sent again every 2 seconds
+  until it arrives, and data track frames every half second, since a frame sent
+  before the other side has subscribed is lost.
+- `androidBrowserSimulcastDynacastTest`: the browser publishes its camera with
+  three VP8 simulcast layers (1080p capture); desktop Chrome, without adaptive
+  stream, asks for LOW, MEDIUM and HIGH and gets the matching layer (320, 640
+  and 1920 pixels wide), and the browser's encoder follows with dynacast: the
+  encodings of its sender that stay active are `q`, then `h` and `q`, then all
+  three.
+- `androidBrowserAdaptiveStreamTest`: the browser receives desktop Chrome's 1080p
+  simulcast camera with adaptive stream: the lowest layer in the testapp's
+  120-pixel video element, the top one in an element 960 pixels wide, nothing
+  while the element is hidden, and the top one again when it is back. Desktop
+  Chrome pauses the layers nobody receives (its top one, then all of them).
+  livekit-client counts two device pixels per CSS pixel on these phones (its
+  default above a device pixel ratio of 2).
+- `androidBrowserSvcTest`, VP9 and AV1 with Chrome for Android: desktop Chrome
+  publishes 1080p L3T3_KEY, which Chrome for Android receives with adaptive
+  stream (480 pixels wide in the small element, 1920 in the large one), and
+  Chrome for Android publishes 720p L3T3_KEY, which desktop Chrome receives
+  with fewer spatial layers at LOW than at HIGH (320 and 1280 pixels wide). Not
+  with Firefox for Android: besides sending VP8 only, it decodes VP9 with
+  Android's own decoder (MediaCodec; `c2.goldfish.vp9.decoder` in the emulator),
+  which kept giving the lowest spatial layer (480x270) while the server forwarded
+  all of them, with mediasoup and with pion. Desktop Firefox switches between 480x270 and 1920x1080 in the same
+  setup. The codecs test does check that Firefox for Android decodes VP9 SVC.
+
+Each takes 20 to 45 seconds once the emulator is up: about 10 minutes for the 12
+of them, with the emulator boot. The Android browser's side is read through
+JavaScript, from livekit-client's objects and the WebRTC stats
+(`REMOTE_VIDEO_STATS_SCRIPT`, `waitUntilAndroidBrowserSendsLayers`), not from
+the testapp's dialogs, which a phone's screen hides; the remote video is
+scrolled into view first, because adaptive stream sends no video to an element
+out of the view. Tracks other than the testapp's own camera and microphone are
+published from JavaScript with livekit-client (`publishVideoTrack`). When one
+fails, a screenshot of the page goes to `target/android-screenshots` (uploaded
+by the CI workflow) and the emulator's logcat to the log.
+
+The browsers are in the emulator image, in `/opt/browsers`, which
+`/opt/browsers/versions` lists (the test logs it):
+
+- **Chrome**. The emulator's AOSP system image has no browser, and Google
+  publishes Chrome for Android only through the Play Store and inside the
+  "Google APIs" system images of the Android SDK. The image's `chrome` stage
+  (`browsers/extract-chrome.py`) downloads the system image that
+  `CHROME_SYSTEM_IMAGE` names (checked against the SHA-1 of Google's repository
+  index) and takes Chrome's APK from its `product` partition, with the Trichrome
+  library Chrome runs on in the images that split it out. By default that is the
+  newest monthly Canary image (`android-canary-YYYYMMDD`, Google APIs, 16 KB
+  memory pages), whose Chrome is the newest of all the system images: a build of
+  a stable branch, but behind the stable release. In December 2026 it was
+  154.0.8037.73 (the Canary image of 2026-11-04) while Android's stable Chrome was
+  159; the image of API 37.0 had 145, and that of API 37.2 a beta of 149. No newer
+  Chrome APK can be had without the Play Store. Each build of the image takes the
+  newest Canary image, as it takes the newest Firefox; `CHROME_SYSTEM_IMAGE` may
+  name another package, or a pattern with `*`. A whole Google APIs emulator was
+  not an option: its Google apps kept the CPUs busy (see the image). Chrome runs
+  on the emulator's AOSP system of API 36 (4 KB pages) without Google Play
+  services.
+- **chromedriver**, from Chrome for Testing: the newest patch release of Chrome's
+  build (`154.0.8037`), which drives any patch of it.
+- **Firefox**, the x86_64 APK of the newest Firefox for Android release that
+  Mozilla publishes, at the build of the image (`FIREFOX` names another), with
+  **geckodriver** at `GECKODRIVER`.
+
+How the test drives them:
+
+1. `OpenViduTestE2e#setupAndroidBrowser` (browsers `androidChrome` and
+   `androidFirefox` of `setupBrowser`) gets the shared emulator as the app tests
+   do and installs the browser once per emulator, with its permissions granted
+   (and the Trichrome library before Chrome, when the image has one).
+2. Chrome through Appium's UiAutomator2 driver, which runs chromedriver against
+   it (`AndroidChromeUser`); Firefox through Appium's Gecko driver, which runs
+   geckodriver (`AndroidFirefoxUser`). The fake devices of each browser stand for
+   the camera and the microphone, as on the desktop: chromedriver writes Chrome's
+   flags to its command-line file, which Chrome reads on the emulator's userdebug
+   system, and geckodriver pushes a new profile with Firefox's preferences for
+   each session. Firefox's `platformName` is `linux`, the system of the Appium
+   server, because the Gecko driver hands it to geckodriver, which refuses any
+   other. Firefox is launched with the `automationtest` extra (Firefox 156 or
+   newer), which skips its first-run onboarding: that screen covers the page,
+   which then has a viewport of 0x0 and nothing can be clicked.
+3. The browser loads `APP_URL` and `LIVEKIT_URL` as they are, unlike the app
+   (which uses `10.0.2.2`): for a `localhost` URL, `adb reverse` forwards that
+   port of the emulator to the same port of the host, so the testapp served over
+   plain http keeps a secure context (needed for the camera) and may open a
+   `ws://` connection, as on the desktop.
 
 ## Other files
 

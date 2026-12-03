@@ -17,8 +17,9 @@ multi-ecosystem-groups:
       prefix: "openvidu-test-e2e"
   # One weekly pull request for OpenViduAndroidE2eTest (app, emulator image, Appium). Test it
   # with openvidu-pro's "OpenVidu Pro E2E Android tests" workflow; push the image (create_image.sh)
-  # once merged. The image's API and CMDLINE_TOOLS arguments are bumped by hand, and so are the
-  # majors of the Appium Java client (openvidu-test-browsers, in the Maven entry).
+  # once merged. The image's API, CMDLINE_TOOLS and GECKODRIVER arguments are bumped by hand
+  # (Chrome and Firefox for Android are the latest at build time), and so are the majors of the
+  # Appium Java client (openvidu-test-browsers, in the Maven entry).
   android-test-environment:
     schedule:
       interval: "weekly"
@@ -218,12 +219,16 @@ updates:
     directory: "/openvidu-test-e2e/docker/openvidu-test-e2e-android/appium"
     multi-ecosystem-group: "android-test-environment"
     patterns: ["*"]
-    # appium-uiautomator2-driver 9 requires Appium 4, a beta on 2026-11-10, and driver 8
-    # requires Appium 3: neither major moves alone. Drop both rules once Appium 4 is stable
+    # appium-uiautomator2-driver 9 and appium-geckodriver 4 require Appium 4, a beta on
+    # 2026-11-10, and their previous majors require Appium 3: no major moves alone. Drop the
+    # three rules once Appium 4 is stable
     ignore:
       - dependency-name: "appium"
         update-types:
           - "version-update:semver-major"
       - dependency-name: "appium-uiautomator2-driver"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "appium-geckodriver"
         update-types:
           - "version-update:semver-major"

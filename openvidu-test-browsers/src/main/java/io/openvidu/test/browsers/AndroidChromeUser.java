@@ -1,56 +1,40 @@
 package io.openvidu.test.browsers;
 
-import java.net.MalformedURLException;
 import java.net.URL;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
-import org.openqa.selenium.chrome.ChromeOptions;
-import org.openqa.selenium.remote.CapabilityType;
-import org.openqa.selenium.remote.DesiredCapabilities;
-import org.openqa.selenium.remote.RemoteWebDriver;
+import io.appium.java_client.android.options.UiAutomator2Options;
 
-import io.appium.java_client.remote.MobilePlatform;
-
-// Run Docker Android:
-// docker run --privileged --rm --name android-chrome -p 6080:6080 -p 5554:5554 -p 5555:5555 -p 4723:4723 -e DEVICE="Samsung Galaxy S10" -e APPIUM=true -e APPIUM_HOST=172.17.0.1 -e APPIUM_PORT=4723 -e MOBILE_WEB_TEST=true -e RELAXED_SECURITY=true budtmo/docker-android-x86-12.0
-// 
-// Kill default Appium Server in Docker Android:
-// docker exec android-chrome bash -c "ps axf | grep 'Appium Server' | grep -v grep | awk '{print $1}' | xargs -I {} kill -9 {}"
-// 
-// Run custom Appium Server in Docker Android:
-// docker exec android-chrome bash -c "xterm -T 'Appium Server' -n 'Appium Server' -e appium --log /var/log/supervisor/appium.log --relaxed-security --allow-insecure=chromedriver_autodownload &"
-//
-// Manually run appium:
-// docker run --privileged --network=host -p 4723:4723 -v /dev/bus/usb:/dev/bus/usb -v /opt/openvidu/android:/opt/openvidu/android -e RELAXED_SECURITY=true -e ALLOW_INSECURE=chromedriver_autodownload appium/appium
-//
-// Command to replace Chrome driver in Docker Android:
-// docker exec android-chrome bash -c "rm chromedriver && wget https://chromedriver.storage.googleapis.com/91.0.4472.101/chromedriver_linux64.zip && unzip chromedriver_linux64.zip && rm chromedriver_linux64.zip"
+/**
+ * Google Chrome in an Android device or emulator, driven through an Appium
+ * server (UiAutomator2 driver, which runs chromedriver against the device's
+ * Chrome). Chrome must already be installed on the device, and the chromedriver
+ * executable on the machine of the Appium server must match its version.
+ *
+ * Chrome captures from its fake devices (a moving pattern and beeps, as on the
+ * desktop) and grants them without asking. Chromedriver writes the flags to
+ * Chrome's command-line file, which Chrome reads on a userdebug build of
+ * Android, such as the emulator's system images, or when it is the debug app.
+ */
 public class AndroidChromeUser extends BrowserUser {
 
-	public AndroidChromeUser(String userName, int timeOfWaitInSeconds) {
+	public static final String PACKAGE = "com.android.chrome";
+
+	public AndroidChromeUser(String userName, int timeOfWaitInSeconds, URL appiumUrl, String chromedriverExecutable) {
 		super(userName, timeOfWaitInSeconds);
-
-		String REMOTE_URL = System.getProperty("REMOTE_URL_ANDROID");
-		if (REMOTE_URL == null) {
-			REMOTE_URL = "http://172.17.0.1:4723/wd/hub";
-		}
-
-		ChromeOptions options = new ChromeOptions();
-		options.addArguments("no-first-run", "disable-infobars", "use-fake-ui-for-media-stream",
-				"use-fake-device-for-media-stream", "ignore-certificate-errors",
-				"autoplay-policy=no-user-gesture-required");
-
-		DesiredCapabilities capabilities = new DesiredCapabilities();
-		capabilities.setCapability(CapabilityType.PLATFORM_NAME, MobilePlatform.ANDROID);
-		capabilities.setCapability(ChromeOptions.CAPABILITY, options);
-
-		URL url = null;
-		try {
-			url = new URL(REMOTE_URL);
-		} catch (MalformedURLException e) {
-			e.printStackTrace();
-		}
-		this.driver = new RemoteWebDriver(url, capabilities);
-
+		UiAutomator2Options options = new UiAutomator2Options().withBrowserName("Chrome")
+				.setChromedriverExecutable(chromedriverExecutable).setNewCommandTimeout(Duration.ofMinutes(10))
+				.setAdbExecTimeout(Duration.ofMinutes(1));
+		options.setCapability("goog:chromeOptions",
+				Map.of("args",
+						List.of("--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+								"--autoplay-policy=no-user-gesture-required", "--disable-fre", "--no-first-run",
+								"--no-default-browser-check")));
+		options.setCapability("acceptInsecureCerts", true);
+		this.driver = newRemoteWebDriver(appiumUrl, options, "Android Chrome");
+		this.logRemoteSessionCreated("Android Chrome");
 		this.configureDriver();
 	}
 

@@ -1,17 +1,35 @@
 # syntax=docker/dockerfile:1
-# Android emulator + Appium for the Android app tests of openvidu-test-e2e. The same image
-# also builds that app (src/test/resources/android-app): it has a JDK and the SDK platform,
-# so the tests need no other Android tooling. The emulator needs /dev/kvm.
+# Android emulator + Appium for the Android tests of openvidu-test-e2e: the Android app built
+# with the LiveKit Android SDK, and openvidu-testapp in Chrome and Firefox for Android. The same
+# image also builds that app (src/test/resources/android-app): it has a JDK and the SDK
+# platform, so the tests need no other Android tooling. The emulator needs /dev/kvm.
 #
 # Dependabot (.github/dependabot.yml, group "android-test-environment") keeps up to date the
 # versions pinned here and in appium/package-lock.json: the base image and the Node.js image
-# below, and Appium with its driver. The Android SDK packages are not in any ecosystem it
-# knows: API and CMDLINE_TOOLS are bumped by hand (the others are the latest at build time).
+# below, and Appium with its drivers. The Android SDK packages are not in any ecosystem it
+# knows: API and CMDLINE_TOOLS are bumped by hand, and so is GECKODRIVER (the other SDK
+# packages, Chrome and Firefox are the latest at build time).
 
 # Node.js for Appium, taken from the official image so that its version is pinned here. Only
 # its binary and npm are copied, which run on any glibc distribution, so the tag names no
 # Debian release (Dependabot updates the version of a tag, never its suffix)
 FROM node:26.13.1-slim AS node
+
+# Google Chrome for Android, which the plain AOSP system image of the emulator lacks: its APK
+# (with the Trichrome library it runs on, in the images that split it out), extracted from a
+# Google APIs system image (browsers/extract-chrome.py explains why there). By default the
+# newest monthly Canary image (android-canary-YYYYMMDD; Google publishes it with 16 KB memory
+# pages only, which the APK does not care about), whose Chrome is the newest of all the system
+# images, though still behind the stable release: 154 when Android's stable Chrome was 159
+# (December 2026). CHROME_SYSTEM_IMAGE may name another package ("sdkmanager --list"), or a
+# pattern with "*". The extraction is a stage of its own so that the 2 GB image it downloads
+# and its 2 GB partition stay out of the final image
+FROM ubuntu:26.04 AS chrome
+ARG CHROME_SYSTEM_IMAGE="system-images;android-canary-*;google_apis_ps16k;x86_64"
+RUN apt-get update && apt-get install -y --no-install-recommends python3 e2fsprogs ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY browsers/extract-chrome.py /usr/local/bin/extract-chrome.py
+RUN python3 /usr/local/bin/extract-chrome.py "$CHROME_SYSTEM_IMAGE" /browsers
 
 FROM ubuntu:26.04
 
@@ -61,11 +79,49 @@ RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && node --version && npm --version
 
-# Appium and its UiAutomator2 driver, at the versions of appium/package-lock.json. Appium finds
-# the driver among the npm dependencies of APPIUM_HOME, with no "appium driver install"
+# Appium with its UiAutomator2 driver (the Android app, and Chrome through chromedriver) and its
+# Gecko driver (Firefox, through geckodriver), at the versions of appium/package-lock.json.
+# Appium finds the drivers among the npm dependencies of APPIUM_HOME, with no "appium driver
+# install"
 COPY appium/package.json appium/package-lock.json $APPIUM_HOME/
 RUN cd $APPIUM_HOME && npm ci --no-audit --no-fund \
- && appium driver list --installed 2>&1 | grep -q "uiautomator2@"
+ && appium driver list --installed 2>&1 | grep -q "uiautomator2@" \
+ && appium driver list --installed 2>&1 | grep -q "gecko@"
+
+# The browsers, in /opt/browsers, which the tests that use them install in the emulator: Chrome
+# (above), with the chromedriver of its build from Chrome for Testing, and the newest release of
+# Firefox for Android (Mozilla publishes its APKs) unless FIREFOX names one, with geckodriver,
+# which Appium's Gecko driver runs. /opt/browsers/versions names them for the tests' logs.
+# Chromedriver links GLib
+ARG FIREFOX=latest
+ARG GECKODRIVER=0.37.1
+COPY --from=chrome /browsers /opt/browsers
+RUN set -e \
+ && apt-get update && apt-get install -y --no-install-recommends libglib2.0-0t64 \
+ && rm -rf /var/lib/apt/lists/* \
+ && chrome=$($ANDROID_HOME/build-tools/${API}.0.0/aapt2 dump badging /opt/browsers/chrome.apk \
+      | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p") \
+ && if $ANDROID_HOME/build-tools/${API}.0.0/aapt2 dump badging /opt/browsers/chrome.apk \
+      | grep -q "^uses-static-library: name='com.google.android.trichromelibrary'"; then \
+      test -f /opt/browsers/trichrome-library.apk \
+        || { echo "Chrome $chrome needs the Trichrome library, which its system image lacks"; exit 1; }; \
+    else rm -f /opt/browsers/trichrome-library.apk; fi \
+ && chromedriver_url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/latest-patch-versions-per-build-with-downloads.json \
+      | node -e 'const build = JSON.parse(require("fs").readFileSync(0)).builds[process.argv[1]]; const d = build && build.downloads.chromedriver.find(d => d.platform === "linux64"); if (!d) { console.error("No chromedriver for Chrome " + process.argv[1]); process.exit(1); } console.log(d.url);' "${chrome%.*}") \
+ && curl -fsSL -o /tmp/chromedriver.zip "$chromedriver_url" \
+ && unzip -q -j /tmp/chromedriver.zip chromedriver-linux64/chromedriver -d /opt/browsers \
+ && rm /tmp/chromedriver.zip \
+ && chromedriver=$(/opt/browsers/chromedriver --version) && chromedriver=$(echo "$chromedriver" | cut -d' ' -f2) \
+ && firefox=$FIREFOX \
+ && if [ "$firefox" = latest ]; then firefox=$(curl -fsSL https://product-details.mozilla.org/1.0/mobile_versions.json \
+      | node -p 'JSON.parse(require("fs").readFileSync(0)).version'); fi \
+ && curl -fsSL -o /opt/browsers/firefox.apk \
+      "https://ftp.mozilla.org/pub/fenix/releases/${firefox}/android/fenix-${firefox}-android-x86_64/fenix-${firefox}.multi.android-x86_64.apk" \
+ && curl -fsSL "https://github.com/mozilla/geckodriver/releases/download/v${GECKODRIVER}/geckodriver-v${GECKODRIVER}-linux64.tar.gz" \
+      | tar -xz -C /usr/local/bin geckodriver \
+ && printf 'chrome=%s\nchromedriver=%s\nfirefox=%s\ngeckodriver=%s\n' "$chrome" "$chromedriver" "$firefox" \
+      "$GECKODRIVER" > /opt/browsers/versions \
+ && cat /opt/browsers/versions
 
 COPY --chmod=755 <<'EOF' /start.sh
 #!/bin/bash

@@ -65,6 +65,8 @@ import io.livekit.server.RoomJoin;
 import io.livekit.server.RoomName;
 import io.livekit.server.RoomServiceClient;
 import io.openvidu.test.browsers.AndroidAppUser;
+import io.openvidu.test.browsers.AndroidChromeUser;
+import io.openvidu.test.browsers.AndroidFirefoxUser;
 import io.openvidu.test.browsers.BrowserUser;
 import io.openvidu.test.browsers.ChromeUser;
 import io.openvidu.test.browsers.EdgeUser;
@@ -790,11 +792,17 @@ public class OpenViduTestE2e {
 	private static final Object ANDROID_APP_BUILD_LOCK = new Object();
 	private static boolean androidAppBuilt = false;
 
-	// The Android emulator, shared by the tests of the JVM (see setupAndroidApp)
+	// The browsers of ANDROID_IMAGE, with their WebDriver servers and their versions
+	// (docker/openvidu-test-e2e-android/Dockerfile)
+	private static final String ANDROID_BROWSERS_DIR = "/opt/browsers";
+
+	// The Android emulator, shared by the tests of the JVM (see prepareAndroidEmulator)
 	private static GenericContainer<?> androidEmulator;
 	// Whether the next test may use it: not from the start of a test until its app
-	// is open, nor after a test that failed with it
+	// or browser is open, nor after a test that failed with it
 	private static volatile boolean androidEmulatorReusable = false;
+	// The APKs installed in it, which a new emulator has none of
+	private static final Set<String> androidEmulatorApks = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * Whether this host can run the Android emulator, which needs KVM: without it,
@@ -859,17 +867,11 @@ public class OpenViduTestE2e {
 
 	/**
 	 * Opens the Android app through Appium, in the Android emulator that the tests
-	 * of this JVM share ({@link #ANDROID_IMAGE}, with an Appium server). The first
-	 * test boots it, which takes about a minute, and installs the app with every
-	 * permission granted. Every later test gets the app as the first one did: its
-	 * process is killed and Appium opens it again, so it starts with no Room and
-	 * with the switches of its layout, the emulator's network is on (the
-	 * reconnection test turns it off and on) and its logcat is empty. An emulator
-	 * that stopped answering, or that a failed test was using (see
-	 * {@link #discardAndroidEmulator()}), is replaced by a new one, whatever state
-	 * it was left in. {@link #stopAndroidEmulator()} stops it after the tests. The
-	 * test is skipped (not failed) on a host without KVM, where the emulator would
-	 * need tens of minutes to boot.
+	 * of this JVM share (see {@link #prepareAndroidEmulator()}), where it is
+	 * installed with every permission granted. Its process is killed before, and
+	 * Appium opens it again, so it starts with no Room and with the switches of its
+	 * layout. The test is skipped (not failed) on a host without KVM, where the
+	 * emulator would need tens of minutes to boot.
 	 *
 	 * Like the browsers, the emulator shares the host's network: the app reaches
 	 * the host's localhost at 10.0.2.2 (see {@link #livekitUrlForAndroidEmulator()}),
@@ -880,18 +882,8 @@ public class OpenViduTestE2e {
 		Assumptions.assumeTrue(isAndroidEmulatorSupported(),
 				"The Android emulator needs KVM, and /dev/kvm is missing on this host");
 		prepareAndroidApp();
-
-		boolean reuse = androidEmulatorReusable && isAndroidEmulatorHealthy();
-		androidEmulatorReusable = false;
-		if (reuse) {
-			androidShell("am", "force-stop", ANDROID_APP_PACKAGE);
-			androidShell("cmd", "connectivity", "airplane-mode", "disable");
-			androidShell("logcat", "-c");
-			log.info("Android emulator reused: app stopped, network on, logcat cleared");
-		} else {
-			stopAndroidEmulator();
-			startAndroidEmulator();
-		}
+		prepareAndroidEmulator();
+		installInAndroidEmulator(ANDROID_APP_APK, true);
 
 		UiAutomator2Options options = new UiAutomator2Options().setAppPackage(ANDROID_APP_PACKAGE)
 				.setAppActivity(".MainActivity").setNoReset(true).setNewCommandTimeout(Duration.ofMinutes(10))
@@ -909,8 +901,121 @@ public class OpenViduTestE2e {
 	}
 
 	/**
-	 * Boots the shared Android emulator and installs the Android app in it. Not in
-	 * {@link #containers}, which the dispose of every test stops
+	 * Opens a browser of the Android emulator that the tests of this JVM share (see
+	 * {@link #prepareAndroidEmulator()}): "chrome" (Google Chrome) or "firefox"
+	 * (Firefox for Android), which {@link #ANDROID_IMAGE} has, with the WebDriver
+	 * server of each, and which is installed in the emulator the first time a test
+	 * needs it. Appium drives it, and every session starts it anew with no data of
+	 * an earlier one. Skipped (not failed) on a host without KVM.
+	 *
+	 * The browser reaches the testapp and the server at the URLs of the desktop
+	 * browsers, APP_URL and LIVEKIT_URL: when their host is localhost, which inside
+	 * the emulator is the emulator itself, their ports are forwarded to the host's
+	 * localhost (adb reverse), which keeps the page a secure context, as only
+	 * localhost is over plain http, and lets it open a ws:// connection.
+	 */
+	protected BrowserUser setupAndroidBrowser(String browser) throws Exception {
+		Assumptions.assumeTrue(isAndroidEmulatorSupported(),
+				"The Android emulator needs KVM, and /dev/kvm is missing on this host");
+		DockerImages.await(ANDROID_IMAGE);
+		prepareAndroidEmulator();
+		for (String url : List.of(APP_URL, LIVEKIT_URL)) {
+			reverseLocalhostPortInAndroidEmulator(url);
+		}
+		final URL appium = URI.create("http://localhost:" + APPIUM_PORT).toURL();
+		BrowserUser user;
+		switch (browser) {
+			case "chrome":
+				// The Chrome of some system images runs on a static library of its own,
+				// which goes first. The image has it only for a Chrome that needs it
+				final String trichrome = ANDROID_BROWSERS_DIR + "/trichrome-library.apk";
+				if (androidEmulator.execInContainer("test", "-f", trichrome).getExitCode() == 0) {
+					installInAndroidEmulator(trichrome, false);
+				}
+				installInAndroidEmulator(ANDROID_BROWSERS_DIR + "/chrome.apk", true);
+				user = new AndroidChromeUser("TestUser", 50, appium, ANDROID_BROWSERS_DIR + "/chromedriver");
+				break;
+			case "firefox":
+				installInAndroidEmulator(ANDROID_BROWSERS_DIR + "/firefox.apk", true);
+				user = new AndroidFirefoxUser("TestUser", 50, appium);
+				break;
+			default:
+				throw new IllegalArgumentException("No Android browser " + browser);
+		}
+		ExecResult versions = androidEmulator.execInContainer("cat", ANDROID_BROWSERS_DIR + "/versions");
+		log.info("Android {} open in the emulator. Browsers of the image: {}", browser,
+				versions.getStdout().strip().replace('\n', ' '));
+		androidEmulatorReusable = true;
+		return user;
+	}
+
+	/**
+	 * Gives the test the Android emulator that the tests of this JVM share
+	 * ({@link #ANDROID_IMAGE}, with an Appium server). The first test boots it,
+	 * which takes about a minute. Every later test gets it as the first one did:
+	 * the Android app and the browsers are stopped, its network is on (the
+	 * reconnection test turns it off and on) and its logcat is empty. An emulator
+	 * that stopped answering, or that a failed test was using (see
+	 * {@link #discardAndroidEmulator()}), is replaced by a new one, whatever state
+	 * it was left in. {@link #stopAndroidEmulator()} stops it after the tests.
+	 */
+	private void prepareAndroidEmulator() throws Exception {
+		boolean reuse = androidEmulatorReusable && isAndroidEmulatorHealthy();
+		androidEmulatorReusable = false;
+		if (reuse) {
+			for (String app : List.of(ANDROID_APP_PACKAGE, AndroidChromeUser.PACKAGE, AndroidFirefoxUser.PACKAGE)) {
+				androidShell("am", "force-stop", app);
+			}
+			androidShell("cmd", "connectivity", "airplane-mode", "disable");
+			androidShell("logcat", "-c");
+			log.info("Android emulator reused: app and browsers stopped, network on, logcat cleared");
+		} else {
+			stopAndroidEmulator();
+			startAndroidEmulator();
+		}
+	}
+
+	/**
+	 * Installs the APK, a path in the emulator's container, in the shared Android
+	 * emulator, with every permission it asks for granted, unless it is already
+	 * installed there
+	 */
+	private void installInAndroidEmulator(String apk, boolean grantPermissions) throws Exception {
+		if (androidEmulatorApks.contains(apk)) {
+			return;
+		}
+		long start = System.currentTimeMillis();
+		ExecResult install = grantPermissions ? androidEmulator.execInContainer("adb", "install", "-r", "-g", apk)
+				: androidEmulator.execInContainer("adb", "install", "-r", apk);
+		if (install.getExitCode() != 0 || !install.getStdout().contains("Success")) {
+			Assertions.fail("Could not install " + apk + " in the Android emulator (exit code "
+					+ install.getExitCode() + "): " + install.getStdout() + install.getStderr());
+		}
+		androidEmulatorApks.add(apk);
+		log.info("{} installed in the Android emulator in {} s", apk, (System.currentTimeMillis() - start) / 1000);
+	}
+
+	/**
+	 * Has the shared Android emulator forward the port of the URL to the same port
+	 * of the host's localhost, if the URL's host is localhost
+	 */
+	private void reverseLocalhostPortInAndroidEmulator(String url) throws Exception {
+		URI uri = URI.create(url);
+		if (!"localhost".equals(uri.getHost()) && !uri.getHost().startsWith("127.")) {
+			return;
+		}
+		int port = uri.getPort() != -1 ? uri.getPort()
+				: ("https".equals(uri.getScheme()) || "wss".equals(uri.getScheme())) ? 443 : 80;
+		ExecResult reverse = androidEmulator.execInContainer("adb", "reverse", "tcp:" + port, "tcp:" + port);
+		if (reverse.getExitCode() != 0) {
+			Assertions.fail("Could not forward port " + port + " of the Android emulator to the host (exit code "
+					+ reverse.getExitCode() + "): " + reverse.getStdout() + reverse.getStderr());
+		}
+	}
+
+	/**
+	 * Boots the shared Android emulator. Not in {@link #containers}, which the
+	 * dispose of every test stops
 	 */
 	private static void startAndroidEmulator() throws Exception {
 		String cacheVolume = sdkCacheVolume("android");
@@ -933,12 +1038,7 @@ public class OpenViduTestE2e {
 		if (logcatSize.getExitCode() != 0) {
 			log.warn("Could not enlarge the emulator's logcat buffer: {}", logcatSize.getStderr());
 		}
-
-		ExecResult install = emulator.execInContainer("adb", "install", "-r", "-g", ANDROID_APP_APK);
-		if (install.getExitCode() != 0 || !install.getStdout().contains("Success")) {
-			Assertions.fail("Could not install the Android app (exit code " + install.getExitCode() + "): "
-					+ install.getStdout() + install.getStderr());
-		}
+		androidEmulatorApks.clear();
 	}
 
 	// Running, and its health check passes: booted and Appium answering
@@ -1411,6 +1511,12 @@ public class OpenViduTestE2e {
 			case "safari":
 				// Always the Safari of this machine, a Mac: it has no container image
 				browserUser = new SafariUser("TestUser", 50);
+				break;
+			case "androidChrome":
+				browserUser = this.setupAndroidBrowser("chrome");
+				break;
+			case "androidFirefox":
+				browserUser = this.setupAndroidBrowser("firefox");
 				break;
 			default:
 				log.error("Browser {} not recognized", browser);

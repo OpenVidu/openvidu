@@ -1,9 +1,13 @@
 package io.openvidu.test.e2e;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +32,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.OutputType;
+import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.remote.RemoteWebDriver;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -52,13 +58,16 @@ import livekit.LivekitModels.TrackSource;
  * E2E tests of a native Android app built with the official LiveKit Android SDK
  * (src/test/resources/android-app), running in an Android emulator and driven
  * through Appium, in the same Room as openvidu-testapp in Chrome and Firefox.
+ * And of openvidu-testapp in Chrome and Firefox for Android, in that emulator
+ * (the androidBrowser* tests): media, video codecs, data, simulcast with
+ * dynacast, adaptive stream and SVC.
  *
  * Kept apart from {@link OpenViduTestAppE2eTest} because they need the image
- * openvidu/openvidu-test-e2e-android (about 4.3 GB, see
- * docker/openvidu-test-e2e-android) and a host with KVM, where they are skipped
- * otherwise, and because they need minutes before the first one starts: the
- * APK is built and the emulator they share is booted (about 1 minute), then
- * each test gets the app as a new process (see setupAndroidApp). Run them with
+ * openvidu/openvidu-test-e2e-android (see docker/openvidu-test-e2e-android) and
+ * a host with KVM, where they are skipped otherwise, and because they need
+ * minutes before the first one starts: the APK is built and the emulator they
+ * share is booted (about 1 minute), then each test gets the app or the browser
+ * as a new process (see setupAndroidApp and setupAndroidBrowser). Run them with
  * {@code mvn -Dtest=OpenViduAndroidE2eTest test}.
  *
  * The emulator's camera gives a few frames per second, so the videos the app
@@ -92,6 +101,9 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final long ANDROID_MIN_AUDIO_LEVEL = 300;
 
 	private static final Duration ANDROID_WAIT = Duration.ofSeconds(30);
+
+	// Where a failed test with an Android browser leaves a screenshot of the page
+	private static final Path ANDROID_SCREENSHOTS_DIR = Path.of("target", "android-screenshots").toAbsolutePath();
 
 	@BeforeAll()
 	protected static void setupAll() throws Exception {
@@ -574,10 +586,10 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 			// Chrome mutes and unmutes its camera, and the app its own
 			status = android.getStatus();
-			chromeRun(chrome, "return window['room_0'].localParticipant.setCameraEnabled(false);");
+			testappRun(chrome, "return window['room_0'].localParticipant.setCameraEnabled(false);");
 			status = waitUntilEvents(android, "Chrome mutes its camera", status, roomEvent("TrackMuted"),
 					remoteEvent(CHROME, "TrackMuted"));
-			chromeRun(chrome, "return window['room_0'].localParticipant.setCameraEnabled(true);");
+			testappRun(chrome, "return window['room_0'].localParticipant.setCameraEnabled(true);");
 			status = waitUntilEvents(android, "Chrome unmutes its camera", status, roomEvent("TrackUnmuted"),
 					remoteEvent(CHROME, "TrackUnmuted"));
 			android.setSwitch("camera", false);
@@ -589,7 +601,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 			// Chrome sends a data message
 			status = android.getStatus();
-			chromeRun(chrome, "return window['room_0'].localParticipant.publishData("
+			testappRun(chrome, "return window['room_0'].localParticipant.publishData("
 					+ "new TextEncoder().encode('Hello from Chrome'), { reliable: true, topic: 'openvidu-e2e' });");
 			status = waitUntilEvents(android, "Chrome sends data", status, roomEvent("DataReceived"),
 					remoteEvent(CHROME, "DataReceived"));
@@ -613,11 +625,11 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 					s -> Boolean.TRUE.equals(cameraVisible(s, CHROME)), ANDROID_WAIT);
 
 			// Chrome forbids subscribing to its tracks, and then allows it again
-			chromeRun(chrome, "window['room_0'].localParticipant.setTrackSubscriptionPermissions(false, []);");
+			testappRun(chrome, "window['room_0'].localParticipant.setTrackSubscriptionPermissions(false, []);");
 			status = waitUntilEvents(android, "Chrome forbids its subscription", status,
 					roomEvent("TrackSubscriptionPermissionChanged", 2),
 					remoteEvent(CHROME, "TrackSubscriptionPermissionChanged", 2));
-			chromeRun(chrome, "window['room_0'].localParticipant.setTrackSubscriptionPermissions(true, []);");
+			testappRun(chrome, "window['room_0'].localParticipant.setTrackSubscriptionPermissions(true, []);");
 			status = waitUntilEvents(android, "Chrome allows its subscription", status,
 					roomEvent("TrackSubscriptionPermissionChanged", 2),
 					remoteEvent(CHROME, "TrackSubscriptionPermissionChanged", 2), roomEvent("TrackSubscribed", 2),
@@ -628,7 +640,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			// The app cannot subscribe to it: it decodes in software on an emulator, and
 			// WebRTC's software decoders have no H.264 (SE_CODEC_UNSUPPORTED)
 			status = android.getStatus();
-			chromeRun(chrome, "const canvas = document.createElement('canvas');"
+			testappRun(chrome, "const canvas = document.createElement('canvas');"
 					+ "canvas.width = 320; canvas.height = 180;"
 					+ "const context = canvas.getContext('2d');"
 					+ "window.e2eCanvasTimer = setInterval(() => {"
@@ -640,7 +652,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			status = waitUntilEvents(android, "Chrome publishes an H.264 video", status, roomEvent("TrackPublished"),
 					remoteEvent(CHROME, "TrackPublished"), roomEvent("TrackSubscriptionFailed"),
 					remoteEvent(CHROME, "TrackSubscriptionFailed"));
-			chromeRun(chrome, "clearInterval(window.e2eCanvasTimer);"
+			testappRun(chrome, "clearInterval(window.e2eCanvasTimer);"
 					+ "return window['room_0'].localParticipant.unpublishTrack(window.e2eH264.track);");
 			status = waitUntilEvents(android, "Chrome unpublishes its H.264 video", status,
 					roomEvent("TrackUnpublished"), remoteEvent(CHROME, "TrackUnpublished"));
@@ -661,7 +673,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 					roomEvent("TrackPublicationFailed"), localEvent("LocalTrackPublicationFailed"));
 
 			// Chrome leaves, and then the app
-			chromeRun(chrome, "return window['room_0'].disconnect();");
+			testappRun(chrome, "return window['room_0'].disconnect();");
 			status = waitUntilEvents(android, "Chrome leaves", status, roomEvent("ParticipantDisconnected"),
 					roomEvent("TrackUnsubscribed", 2), remoteEvent(CHROME, "TrackUnsubscribed", 2),
 					roomEvent("TrackUnpublished", 2), remoteEvent(CHROME, "TrackUnpublished", 2));
@@ -670,6 +682,740 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			Assertions.assertEquals("DISCONNECTED", OpenViduAndroidAppUser.state(status),
 					"The Android app should be disconnected");
 		});
+	}
+
+	/**
+	 * openvidu-testapp in a browser of the emulator, Chrome or Firefox for Android,
+	 * and in Chrome on the desktop, in a Room, with the testapp's defaults: each
+	 * publishes its camera and its microphone (the fake devices of the browser)
+	 * and plays the video and the audio of the other, and the server has both, with
+	 * their two tracks. Then the Android browser leaves, and Chrome and the server
+	 * see it go. A check that Chrome and Firefox for Android still join, publish
+	 * and subscribe, not of the quality of their media: the emulator encodes and
+	 * decodes video in software, at a few frames per second.
+	 */
+	@ParameterizedTest(name = "Android browser: {0}")
+	@ValueSource(strings = { "Chrome", "Firefox" })
+	@DisplayName("Android browsers: video and audio in both directions")
+	void androidBrowserTest(String browser) throws Exception {
+		log.info("Android browser: {}", browser);
+		final String identity = "Android" + browser + "User";
+		// The slow part goes first, before the Room exists: booting the emulator and
+		// installing the browser take minutes
+		OpenViduTestappUser android = setupBrowserAndConnectToOpenViduTestapp("android" + browser);
+		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		final String who = "Android " + browser;
+		withAndroidBrowserDiagnostics(who, android, () -> {
+			assertPageRunsInAndroid(android, browser);
+			joinTestapp(android, identity, true);
+			joinTestapp(chrome, "ChromeUser", true);
+			waitUntilTestappConnected(chrome, true, 1);
+			waitUntilTestappConnected(android, true, 1);
+
+			// The server has both, each with its camera and its microphone
+			List<ParticipantInfo> participants = LK.listParticipants(ROOM).execute().body();
+			Assertions.assertNotNull(participants, "Could not list the participants of Room " + ROOM);
+			Assertions.assertEquals(List.of(identity, "ChromeUser"),
+					participants.stream().map(ParticipantInfo::getIdentity).sorted().toList(),
+					"Wrong participants in Room " + ROOM);
+			for (ParticipantInfo participant : participants) {
+				Assertions.assertEquals(List.of(TrackSource.CAMERA, TrackSource.MICROPHONE),
+						participant.getTracksList().stream().map(TrackInfo::getSource).sorted().toList(),
+						"Wrong tracks of " + participant.getIdentity());
+			}
+
+			// Each plays the video (VP8, livekit-client's default) and the audio of the
+			// other
+			waitUntilSubscriberDecodes(chrome, 0, "video/VP8", 0, ANDROID_MIN_VIDEO_FPS);
+			waitUntilRemoteAudioIsAudible(chrome, identity);
+			waitUntilRemoteVideoIsDecoded(android, who, "ChromeUser", null, "video/VP8");
+			waitUntilRemoteAudioIsAudible(android, "ChromeUser");
+
+			// The Android browser leaves
+			android.getDriver().findElement(By.cssSelector("#openvidu-instance-0 .disconnect-btn")).click();
+			android.getEventManager().waitUntilEventReaches("disconnected", "RoomEvent", 1);
+			chrome.getEventManager().waitUntilEventReaches("participantDisconnected", "RoomEvent", 1);
+			final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
+			List<String> remaining = participantIdentities();
+			while (remaining.contains(identity) && System.currentTimeMillis() < deadline) {
+				Thread.sleep(250);
+				remaining = participantIdentities();
+			}
+			Assertions.assertEquals(List.of("ChromeUser"), remaining,
+					"Wrong participants in Room " + ROOM + " after " + identity + " left");
+		});
+	}
+
+	/**
+	 * The video codecs of Chrome and Firefox for Android. openvidu-testapp in the
+	 * Android browser and in Chrome on the desktop join a Room without publishing,
+	 * and each in turn publishes a video track with one codec, which the other
+	 * decodes with that codec: no backup codec, no simulcast, and livekit-client's
+	 * default for VP9 and AV1 (SVC, L3T3_KEY). Chrome for Android sends and
+	 * receives VP8, H.264, VP9 and AV1. Firefox for Android sends VP8 only:
+	 * livekit-client publishes VP9 and AV1 as VP8 in Firefox, and the server's
+	 * client configuration turns H.264 off for publishers in Firefox for Android.
+	 * It receives VP8, H.264 and VP9: the server turns AV1 off for Firefox.
+	 */
+	@ParameterizedTest(name = "Android browser: {0} video codecs")
+	@ValueSource(strings = { "Chrome", "Firefox" })
+	@DisplayName("Android browsers: video codecs")
+	void androidBrowserCodecsTest(String browser) throws Exception {
+		log.info("Android browser: {} video codecs", browser);
+		final String identity = "Android" + browser + "User";
+		final boolean firefox = "Firefox".equals(browser);
+		final List<String> sent = firefox ? List.of("vp8") : List.of("vp8", "h264", "vp9", "av1");
+		final List<String> received = firefox ? List.of("vp8", "h264", "vp9") : List.of("vp8", "h264", "vp9", "av1");
+		OpenViduTestappUser android = setupBrowserAndConnectToOpenViduTestapp("android" + browser);
+		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		final String who = "Android " + browser;
+		withAndroidBrowserDiagnostics(who, android, () -> {
+			assertPageRunsInAndroid(android, browser);
+			joinTestapp(android, identity, false);
+			joinTestapp(chrome, "ChromeUser", false);
+			waitUntilRemoteParticipants(android, 1);
+			waitUntilRemoteParticipants(chrome, 1);
+
+			for (String codec : sent) {
+				final String mimeType = "video/" + codec.toUpperCase();
+				final String name = "android-" + codec;
+				publishVideoTrack(android, name, codec, 640, 360, null);
+				Assertions.assertEquals(mimeType, serverTrack(identity, name).getMimeType(),
+						"Wrong codec of the track " + name + " of " + identity);
+				waitUntilRemoteVideoIsDecoded(chrome, "Chrome", identity, name, mimeType);
+				unpublishVideoTrack(android, identity, name);
+			}
+			for (String codec : received) {
+				final String mimeType = "video/" + codec.toUpperCase();
+				final String name = "chrome-" + codec;
+				publishVideoTrack(chrome, name, codec, 640, 360, null);
+				Assertions.assertEquals(mimeType, serverTrack("ChromeUser", name).getMimeType(),
+						"Wrong codec of the track " + name + " of ChromeUser");
+				waitUntilRemoteVideoIsDecoded(android, who, "ChromeUser", name, mimeType);
+				unpublishVideoTrack(chrome, "ChromeUser", name);
+			}
+		});
+	}
+
+	/**
+	 * Data between Chrome or Firefox for Android and Chrome on the desktop, both in
+	 * a Room with openvidu-testapp, publishing their camera and microphone: a
+	 * reliable and a lossy data message each way, through the PeerConnection that
+	 * carries their media, and a data track each way (published, its frames
+	 * received, unpublished).
+	 */
+	@ParameterizedTest(name = "Android browser: {0} data")
+	@ValueSource(strings = { "Chrome", "Firefox" })
+	@DisplayName("Android browsers: data messages and data tracks")
+	void androidBrowserDataTest(String browser) throws Exception {
+		log.info("Android browser: {} data", browser);
+		final String identity = "Android" + browser + "User";
+		OpenViduTestappUser android = setupBrowserAndConnectToOpenViduTestapp("android" + browser);
+		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		final String who = "Android " + browser;
+		withAndroidBrowserDiagnostics(who, android, () -> {
+			assertPageRunsInAndroid(android, browser);
+			final List<String> androidReceived = Collections.synchronizedList(new ArrayList<>());
+			final List<String> chromeReceived = Collections.synchronizedList(new ArrayList<>());
+			android.getEventManager().on("dataReceived", "RoomEvent",
+					event -> androidReceived.add(event.get("eventDescription").getAsString()));
+			chrome.getEventManager().on("dataReceived", "RoomEvent",
+					event -> chromeReceived.add(event.get("eventDescription").getAsString()));
+			joinTestapp(android, identity, true);
+			joinTestapp(chrome, "ChromeUser", true);
+			waitUntilTestappConnected(chrome, true, 1);
+			waitUntilTestappConnected(android, true, 1);
+
+			// Data messages, the testapp's own: a reliable and a lossy one each way
+			for (boolean reliable : List.of(true, false)) {
+				sendDataMessageUntilReceived(android, identity, reliable, chromeReceived, "Chrome");
+				sendDataMessageUntilReceived(chrome, "ChromeUser", reliable, androidReceived, who);
+			}
+
+			// A data track each way
+			sendThroughDataTrack(android, identity, chrome, "Chrome");
+			sendThroughDataTrack(chrome, "ChromeUser", android, who);
+		});
+	}
+
+	/**
+	 * Chrome or Firefox for Android publishes its camera with openvidu-testapp's
+	 * defaults (VP8 with three simulcast layers and dynacast), and a Chrome
+	 * testapp without adaptive stream subscribes to it at a chosen maximum
+	 * quality. Chrome receives the smaller or the larger layer, and the Android
+	 * browser's encoder follows with dynacast: it sends only the layers someone
+	 * receives.
+	 */
+	@ParameterizedTest(name = "Android browser: {0} simulcast and dynacast")
+	@ValueSource(strings = { "Chrome", "Firefox" })
+	@DisplayName("Android browsers: simulcast and dynacast")
+	void androidBrowserSimulcastDynacastTest(String browser) throws Exception {
+		log.info("Android browser: {} simulcast and dynacast", browser);
+		final String identity = "Android" + browser + "User";
+		OpenViduTestappUser android = setupBrowserAndConnectToOpenViduTestapp("android" + browser);
+		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		final String who = "Android " + browser;
+		withAndroidBrowserDiagnostics(who, android, () -> {
+			assertPageRunsInAndroid(android, browser);
+			joinTestapp(android, identity, true);
+			TrackInfo androidVideo = serverTrack(identity, TrackSource.CAMERA);
+			Assertions.assertEquals("video/VP8", androidVideo.getMimeType(), "Wrong codec of " + who);
+			Assertions.assertEquals(3, videoLayers(androidVideo),
+					who + " should publish 3 simulcast layers: " + androidVideo);
+
+			this.addSubscriber(chrome, false);
+			connectTestappInstance(chrome, "ChromeUser");
+			waitUntilTestappConnected(chrome, false, 1);
+			final String instance = "#openvidu-instance-0";
+			final WebElement video = testappVideoOf(chrome, androidVideo);
+			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
+
+			// LOW: the lowest layer only
+			this.selectSubscriberVideoQuality(chrome, instance, "LOW");
+			waitUntilAndroidBrowserSendsLayers(android, who, List.of("q"));
+			final int lowWidth = waitUntilSubscriberFrameWidthSettles(chrome, video);
+
+			// MEDIUM: the two lower layers
+			this.selectSubscriberVideoQuality(chrome, instance, "MEDIUM");
+			waitUntilAndroidBrowserSendsLayers(android, who, List.of("h", "q"));
+			waitUntilSubscriberFrameWidthAtLeast(chrome, video, (int) (1.5 * lowWidth));
+
+			// HIGH: every layer, and Chrome receives the top one: the camera captures
+			// 1080p, which is six times as wide as the lowest layer and three times as wide
+			// as the middle one
+			this.selectSubscriberVideoQuality(chrome, instance, "HIGH");
+			waitUntilAndroidBrowserSendsLayers(android, who, List.of("f", "h", "q"));
+			waitUntilSubscriberFrameWidthAtLeast(chrome, video, 3 * lowWidth);
+			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
+		});
+	}
+
+	/**
+	 * Chrome or Firefox for Android receives the 1080p simulcast video of a Chrome
+	 * testapp with adaptive stream, on in openvidu-testapp by default: the server
+	 * sends the layer that fits the size of the video element (a low one in the
+	 * testapp's small element, the top one in a large element) and nothing while
+	 * the element is hidden. Chrome's encoder follows with dynacast: it pauses the
+	 * layers that the Android browser does not receive. livekit-client counts two
+	 * device pixels per CSS pixel on a phone.
+	 */
+	@ParameterizedTest(name = "Android browser: {0} adaptive stream")
+	@ValueSource(strings = { "Chrome", "Firefox" })
+	@DisplayName("Android browsers: adaptive stream")
+	void androidBrowserAdaptiveStreamTest(String browser) throws Exception {
+		log.info("Android browser: {} adaptive stream", browser);
+		final String identity = "Android" + browser + "User";
+		OpenViduTestappUser android = setupBrowserAndConnectToOpenViduTestapp("android" + browser);
+		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		final String who = "Android " + browser;
+		withAndroidBrowserDiagnostics(who, android, () -> {
+			assertPageRunsInAndroid(android, browser);
+			joinTestapp(android, identity, false);
+			joinTestapp(chrome, "ChromeUser", true);
+			final WebElement chromeVideo = chrome.getDriver()
+					.findElement(By.cssSelector("#openvidu-instance-0 video.local"));
+
+			// The testapp's video element, 120 CSS pixels wide: a low layer, so Chrome
+			// pauses its top one
+			waitUntilRemoteVideoIsDecoded(android, who, "ChromeUser", null, "video/VP8");
+			final int smallWidth = waitUntilRemoteVideoWidthSettles(android, who, "ChromeUser");
+			waitUntilPublisherLayerActive(chrome, chromeVideo, "f", false);
+
+			// An element 960 CSS pixels wide: the top layer, which Chrome sends again (at
+			// least three times as wide as the lower layer: 1080p is three times as wide
+			// as the middle layer and six times as wide as the lowest one)
+			styleRemoteVideo(android, "ChromeUser", "960px", "");
+			waitUntilPublisherLayerActive(chrome, chromeVideo, "f", true);
+			waitUntilRemoteVideoWidthAtLeast(android, who, "ChromeUser", 3 * smallWidth);
+
+			// The element hidden: no video at all, and Chrome pauses every layer
+			styleRemoteVideo(android, "ChromeUser", "960px", "none");
+			waitUntilRemoteVideoStops(android, who, "ChromeUser");
+			waitUntilPublisherLayerActive(chrome, chromeVideo, "q", false);
+
+			// The element back: Chrome sends its top layer again, and the Android browser
+			// decodes it
+			styleRemoteVideo(android, "ChromeUser", "960px", "");
+			waitUntilPublisherLayerActive(chrome, chromeVideo, "f", true);
+			waitUntilRemoteVideoWidthAtLeast(android, who, "ChromeUser", 3 * smallWidth);
+		});
+	}
+
+	/**
+	 * SVC (three spatial and three temporal layers, L3T3_KEY) with Chrome for
+	 * Android. A Chrome testapp publishes its camera with the codec, and Chrome for
+	 * Android receives it with adaptive stream: fewer spatial layers in the
+	 * testapp's small video element than in a large one. Chrome for Android
+	 * publishes a camera track with the codec too, which Chrome, without adaptive
+	 * stream, receives with fewer spatial layers at a lower maximum quality.
+	 *
+	 * Not with Firefox for Android, which publishes VP8 only and does not receive
+	 * AV1 (see androidBrowserCodecsTest), and whose VP9 decoder shows only the
+	 * lowest spatial layer: Firefox for Android decodes VP9 with Android's own
+	 * decoder (MediaCodec; c2.goldfish.vp9.decoder in the emulator), which in the
+	 * emulator kept giving 480x270 frames from Chrome's 1080p video while the
+	 * server forwarded every spatial layer to it, with both RTC engines. Desktop
+	 * Firefox switches between 480x270 and 1920x1080 in the same Room. androidBrowserCodecsTest checks that
+	 * Firefox for Android does decode a VP9 SVC video.
+	 */
+	@ParameterizedTest(name = "Android browser: Chrome SVC {0}")
+	@ValueSource(strings = { "vp9", "av1" })
+	@DisplayName("Android browsers: SVC")
+	void androidBrowserSvcTest(String codec) throws Exception {
+		log.info("Android browser: Chrome SVC {}", codec);
+		final String browser = "Chrome";
+		final String identity = "Android" + browser + "User";
+		final String mimeType = "video/" + codec.toUpperCase();
+		OpenViduTestappUser android = setupBrowserAndConnectToOpenViduTestapp("android" + browser);
+		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		final String who = "Android " + browser;
+		withAndroidBrowserDiagnostics(who, android, () -> {
+			assertPageRunsInAndroid(android, browser);
+			joinTestapp(android, identity, false);
+			// Chrome publishes its camera at 1080p with the codec (L3T3_KEY,
+			// livekit-client's default for it), and subscribes without adaptive stream.
+			// At 1080p Chrome encodes the three spatial layers. At the testapp's default
+			// 640x480 subscribers only ever got 320x240 and 640x480 frames, the middle
+			// layer's size at MEDIUM: Chrome encodes two spatial layers there (its lowest
+			// would be 160x120), while the server counts the three that L3T3 announces
+			this.addPublisher(chrome, true, true, true, false, true, true, 1920, 1080, null);
+			this.forceCodec(chrome, 0, codec, false);
+			connectTestappInstance(chrome, "ChromeUser");
+			chrome.getEventManager().waitUntilEventReaches("connected", "RoomEvent", 1);
+			chrome.getEventManager().waitUntilEventReaches("localTrackPublished", "RoomEvent", 2);
+			Assertions.assertEquals(mimeType, serverTrack("ChromeUser", TrackSource.CAMERA).getMimeType(),
+					"Wrong codec of ChromeUser");
+
+			// The Android browser receives it: fewer spatial layers in the small element,
+			// a frame at least twice as narrow as in an element 960 CSS pixels wide
+			waitUntilRemoteVideoIsDecoded(android, who, "ChromeUser", null, mimeType);
+			final int smallWidth = waitUntilRemoteVideoWidthSettles(android, who, "ChromeUser");
+			styleRemoteVideo(android, "ChromeUser", "960px", "");
+			waitUntilRemoteVideoWidthAtLeast(android, who, "ChromeUser", 2 * smallWidth);
+
+			// Chrome for Android publishes a 720p camera track with the codec
+			final String name = "android-svc";
+			publishVideoTrack(android, name, codec, 1280, 720, "L3T3_KEY");
+			TrackInfo androidVideo = serverTrack(identity, name);
+			Assertions.assertEquals(mimeType, androidVideo.getMimeType(), "Wrong codec of " + who);
+			waitUntilTestapp(android, who + " to encode " + name + " with L3T3_KEY",
+					"const publication = Array.from(window['room_0'].localParticipant.videoTrackPublications.values())"
+							+ "  .find(p => p.trackName === arguments[0]);"
+							+ "const sender = publication && publication.track && publication.track.sender;"
+							+ "return sender ? sender.getParameters().encodings[0].scalabilityMode : null;",
+					"L3T3_KEY"::equals, name);
+
+			// Fewer spatial layers at LOW: a frame at least twice as narrow as at HIGH
+			final String instance = "#openvidu-instance-0";
+			chrome.getWaiter().until(ExpectedConditions
+					.presenceOfElementLocated(By.cssSelector("video.remote[id*='--" + androidVideo.getSid() + "']")));
+			final WebElement video = testappVideoOf(chrome, androidVideo);
+			Assertions.assertEquals(mimeType, this.getSubscriberVideoCodec(chrome, video),
+					"Wrong codec received by Chrome from " + who);
+			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
+			this.selectSubscriberVideoQuality(chrome, instance, "LOW");
+			final int lowWidth = waitUntilSubscriberFrameWidthSettles(chrome, video);
+			this.selectSubscriberVideoQuality(chrome, instance, "HIGH");
+			waitUntilSubscriberFrameWidthAtLeast(chrome, video, 2 * lowWidth);
+			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
+		});
+	}
+
+	// Android browser helpers
+
+	/** Checks that the page runs in the given browser of Android */
+	private void assertPageRunsInAndroid(OpenViduTestappUser android, String browser) {
+		final String userAgent = (String) ((JavascriptExecutor) android.getDriver())
+				.executeScript("return navigator.userAgent;");
+		log.info("User agent of the Android browser: {}", userAgent);
+		Assertions.assertTrue(userAgent.contains("Android") && userAgent.contains(browser + "/"),
+				"The page does not run in " + browser + " for Android: " + userAgent);
+	}
+
+	/**
+	 * Adds a testapp instance (index 0) and connects it to the Room with the given
+	 * identity, publishing its camera and its microphone (the testapp's default)
+	 * or nothing, and waits until it is connected and has published
+	 */
+	private void joinTestapp(OpenViduTestappUser user, String identity, boolean publishes) throws Exception {
+		user.getDriver().findElement(By.id("add-user-btn")).click();
+		final String publisherCheckbox = "#openvidu-instance-0 .publisher-checkbox input";
+		user.getWaiter().until(ExpectedConditions.presenceOfElementLocated(By.cssSelector(publisherCheckbox)));
+		if (!publishes) {
+			// The checkbox's own input, through JavaScript: the same in every browser,
+			// whatever covers it on a phone's small screen
+			((JavascriptExecutor) user.getDriver()).executeScript("document.querySelector(arguments[0]).click();",
+					publisherCheckbox);
+			waitUntilTestapp(user, "the testapp instance to be set not to publish",
+					"return document.querySelector(arguments[0]).checked;", Boolean.FALSE::equals, publisherCheckbox);
+		}
+		connectTestappInstance(user, identity);
+		user.getEventManager().waitUntilEventReaches("connected", "RoomEvent", 1);
+		if (publishes) {
+			user.getEventManager().waitUntilEventReaches("localTrackPublished", "RoomEvent", 2);
+		}
+	}
+
+	/** Waits until testapp instance 0 has this many remote participants */
+	private void waitUntilRemoteParticipants(OpenViduTestappUser user, int count) throws InterruptedException {
+		waitUntilTestapp(user, count + " remote participants",
+				"return window['room_0'] ? window['room_0'].remoteParticipants.size : -1;",
+				value -> value instanceof Number number && number.intValue() == count);
+	}
+
+	/**
+	 * Testapp instance 0 publishes a new video track from the camera, captured at
+	 * the given size, with the given codec, no backup codec and no simulcast, and
+	 * with the given scalability mode if not null (livekit-client's default for an
+	 * SVC codec otherwise)
+	 */
+	private static void publishVideoTrack(OpenViduTestappUser user, String name, String codec, int width,
+			int height, String scalabilityMode) {
+		testappRun(user, "const [name, codec, width, height, scalabilityMode] = arguments;"
+				+ "const options = { name, videoCodec: codec, backupCodec: false, simulcast: false };"
+				+ "if (scalabilityMode) { options.scalabilityMode = scalabilityMode; }"
+				+ "return navigator.mediaDevices.getUserMedia({ video: { width, height } })"
+				+ "  .then(stream => window['room_0'].localParticipant.publishTrack(stream.getVideoTracks()[0], options));",
+				name, codec, width, height, scalabilityMode);
+	}
+
+	/**
+	 * Testapp instance 0 unpublishes its video track of that name, and stops it,
+	 * and the server sees it go
+	 */
+	private void unpublishVideoTrack(OpenViduTestappUser user, String identity, String name) throws Exception {
+		testappRun(user, "const participant = window['room_0'].localParticipant;"
+				+ "const publication = Array.from(participant.videoTrackPublications.values())"
+				+ "  .find(p => p.trackName === arguments[0]);"
+				+ "return participant.unpublishTrack(publication.track, true);", name);
+		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
+		while (serverTracks(identity).stream().anyMatch(track -> name.equals(track.getName()))) {
+			Assertions.assertTrue(System.currentTimeMillis() < deadline,
+					"The server still has the track " + name + " of " + identity + " after it was unpublished");
+			Thread.sleep(250);
+		}
+	}
+
+	/**
+	 * Sends a data message with the testapp's own button (instance 0), reliable or
+	 * lossy, until the other testapp receives it. A reliable message is sent once;
+	 * a lossy one, which can be lost on the way, every 2 seconds until it arrives
+	 */
+	private void sendDataMessageUntilReceived(OpenViduTestappUser sender, String senderIdentity, boolean reliable,
+			List<String> received, String receiverWho) throws InterruptedException {
+		final String kind = reliable ? "RELIABLE" : "LOSSY";
+		final String expected = "Message from " + senderIdentity + " to all room (kind: " + kind + ")";
+		final String button = reliable ? ".message-reliable-btn" : ".message-lossy-btn";
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		long nextSend = 0;
+		int sent = 0;
+		while (!received.contains(expected)) {
+			Assertions.assertTrue(System.currentTimeMillis() < deadline, receiverWho + ": timeout waiting for the "
+					+ kind + " data message of " + senderIdentity + ". Received: " + received);
+			if (System.currentTimeMillis() >= nextSend) {
+				clickInTestapp(sender, button);
+				sent++;
+				nextSend = reliable ? Long.MAX_VALUE : System.currentTimeMillis() + 2000;
+			}
+			Thread.sleep(100);
+		}
+		log.info("{} receives the {} data message of {} (sent {} times, after {})", receiverWho, kind,
+				senderIdentity, sent, secondsSince(start));
+	}
+
+	/**
+	 * The publisher (testapp instance 0) publishes a data track and pushes a frame
+	 * every half second through it until the subscriber has received three, each
+	 * with the publisher's payload, and then unpublishes it, and the subscriber sees
+	 * it go. A frame pushed before the subscriber has subscribed to the track is
+	 * lost, as data tracks do
+	 */
+	private void sendThroughDataTrack(OpenViduTestappUser publisher, String publisherIdentity,
+			OpenViduTestappUser subscriber, String subscriberWho) throws Exception {
+		clickInTestapp(publisher, ".add-data-track-btn");
+		publisher.getEventManager().waitUntilEventReaches("localDataTrackPublished", "RoomEvent", 1);
+		subscriber.getEventManager().waitUntilEventReaches("dataTrackPublished", "RoomEvent", 1);
+
+		final String received = "const count = document.querySelector('#openvidu-instance-0 .data-track-frame-count');"
+				+ "const payload = document.querySelector('#openvidu-instance-0 .data-track-last-payload');"
+				+ "return count ? [parseInt(count.textContent), payload.textContent.trim()] : [0, ''];";
+		final JavascriptExecutor js = (JavascriptExecutor) subscriber.getDriver();
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		List<?> last = List.of(0L, "");
+		int sent = 0;
+		while (((Number) last.get(0)).intValue() < 3) {
+			Assertions.assertTrue(System.currentTimeMillis() < deadline, subscriberWho
+					+ ": timeout waiting for 3 frames of the data track of " + publisherIdentity + ". Last: " + last);
+			clickInTestapp(publisher, ".send-data-frame-btn");
+			sent++;
+			Thread.sleep(500);
+			last = (List<?>) js.executeScript(received);
+		}
+		Assertions.assertEquals("DataTrackFrame from " + publisherIdentity, last.get(1),
+				subscriberWho + " received a wrong payload through the data track of " + publisherIdentity);
+		log.info("{} receives frames through the data track of {} ({} sent, after {}): {}", subscriberWho,
+				publisherIdentity, sent, secondsSince(start), last);
+
+		clickInTestapp(publisher, ".unpublish-data-track-btn");
+		publisher.getEventManager().waitUntilEventReaches("localDataTrackUnpublished", "RoomEvent", 1);
+		subscriber.getEventManager().waitUntilEventReaches("dataTrackUnpublished", "RoomEvent", 1);
+	}
+
+	/**
+	 * Clicks the element of testapp instance 0 through JavaScript, once it is
+	 * there: a WebDriver click on a phone's small screen can land on another
+	 * element covering it
+	 */
+	private void clickInTestapp(OpenViduTestappUser user, String selector) {
+		final String cssSelector = "#openvidu-instance-0 " + selector;
+		user.getWaiter().until(ExpectedConditions.presenceOfElementLocated(By.cssSelector(cssSelector)));
+		((JavascriptExecutor) user.getDriver()).executeScript("document.querySelector(arguments[0]).click();",
+				cssSelector);
+	}
+
+	/**
+	 * Waits until the camera of testapp instance 0 sends only the given simulcast
+	 * layers: its encodings that dynacast leaves active (livekit-client pauses a
+	 * layer nobody receives, in Firefox lowering its resolution, bitrate and frame
+	 * rate as well)
+	 */
+	private void waitUntilAndroidBrowserSendsLayers(OpenViduTestappUser android, String who, List<String> rids)
+			throws InterruptedException {
+		final String expected = rids.stream().sorted().collect(Collectors.joining(","));
+		final long start = System.currentTimeMillis();
+		waitUntilTestapp(android, who + " to send only the simulcast layers " + rids + " (dynacast)",
+				"const publication = Array.from(window['room_0'].localParticipant.videoTrackPublications.values())"
+						+ "  .find(p => p.source === 'camera');"
+						+ "const sender = publication && publication.track && publication.track.sender;"
+						+ "return sender ? sender.getParameters().encodings.filter(e => e.active !== false)"
+						+ "  .map(e => e.rid).sort().join(',') : null;",
+				expected::equals);
+		log.info("{} sends the simulcast layers {} (after {})", who, rids, secondsSince(start));
+	}
+
+	/**
+	 * Sets the width and the display of the video element where testapp instance 0
+	 * plays the camera of the remote participant
+	 */
+	private static void styleRemoteVideo(OpenViduTestappUser user, String identity, String width, String display) {
+		testappRun(user, "const participant = window['room_0'].remoteParticipants.get(arguments[0]);"
+				+ "const publication = Array.from(participant.videoTrackPublications.values())"
+				+ "  .find(p => p.source === 'camera');"
+				+ "publication.track.attachedElements.forEach(e => {"
+				+ "  e.style.width = arguments[1]; e.style.display = arguments[2]; });", identity, width, display);
+	}
+
+	/**
+	 * Runs the body of a test with an Android browser, and if it fails saves a
+	 * screenshot of the page in the browser (see {@link #ANDROID_SCREENSHOTS_DIR}),
+	 * logs the emulator's logcat and output, and has the next test boot a new
+	 * emulator, before failing
+	 */
+	private void withAndroidBrowserDiagnostics(String who, OpenViduTestappUser android, AndroidTestBody body)
+			throws Exception {
+		try {
+			body.run();
+		} catch (Exception | AssertionError e) {
+			try {
+				Files.createDirectories(ANDROID_SCREENSHOTS_DIR);
+				Path screenshot = ANDROID_SCREENSHOTS_DIR
+						.resolve(who.replace(' ', '-') + "-" + System.currentTimeMillis() + ".png");
+				Files.write(screenshot, ((TakesScreenshot) android.getDriver()).getScreenshotAs(OutputType.BYTES));
+				log.error("The Android browser test failed. Screenshot of the page: {}", screenshot);
+			} catch (Exception screenshotError) {
+				log.error("The Android browser test failed. No screenshot of the page: {}",
+						screenshotError.getMessage());
+			}
+			log.error("Android diagnostics:\n{}", androidDiagnostics());
+			discardAndroidEmulator();
+			throw e;
+		}
+	}
+
+	/**
+	 * The receiving end of a video of a remote participant in testapp instance 0,
+	 * read from the WebRTC stats of the track's receiver, as
+	 * {@link #waitUntilRemoteAudioIsAudible} does, and not from the testapp's info
+	 * dialog, which the small screen of a phone hides or covers: the codec and the
+	 * framesDecoded, packetsReceived, frameWidth and frameHeight of its inbound-rtp
+	 * stats, as JSON, or why there are none. The video track named arguments[1],
+	 * or the camera if that is null. The video element is scrolled into view
+	 * first: adaptive stream, on in the testapp by default, sends no video to an
+	 * element out of the view.
+	 */
+	private static final String REMOTE_VIDEO_STATS_SCRIPT = "const done = arguments[arguments.length - 1];"
+			+ "const identity = arguments[0], trackName = arguments[1];"
+			+ "const participant = window['room_0'].remoteParticipants.get(identity);"
+			+ "const publication = participant && Array.from(participant.videoTrackPublications.values())"
+			+ "  .find(p => trackName ? p.trackName === trackName : p.source === 'camera');"
+			+ "const track = publication && publication.track;"
+			+ "if (!track || !track.receiver) {"
+			+ "  done('no video track ' + (trackName || 'camera') + ' of ' + identity); return; }"
+			+ "track.attachedElements.forEach(e => e.scrollIntoView({ block: 'center' }));"
+			+ "track.receiver.getStats().then(stats => {"
+			+ "  let inbound = null; const codecs = {};"
+			+ "  stats.forEach(s => { if (s.type === 'codec') codecs[s.id] = s.mimeType; });"
+			+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') inbound = s; });"
+			+ "  done(inbound ? JSON.stringify({ codec: codecs[inbound.codecId],"
+			+ "    framesDecoded: inbound.framesDecoded || 0, packetsReceived: inbound.packetsReceived || 0,"
+			+ "    frameWidth: inbound.frameWidth || 0, frameHeight: inbound.frameHeight || 0 })"
+			+ "    : 'no inbound-rtp stats');"
+			+ "}, e => done('getStats failed: ' + e));";
+
+	/** One reading of {@link #REMOTE_VIDEO_STATS_SCRIPT}: its stats, or null */
+	private record RemoteVideoStats(String raw, JsonObject stats) {
+
+		long get(String field) {
+			return this.stats.get(field).getAsLong();
+		}
+
+		/** Whether both readings have stats, and this one more frames decoded */
+		boolean decodedMoreThan(RemoteVideoStats previous) {
+			return this.stats != null && previous != null && previous.stats != null
+					&& this.get("framesDecoded") > previous.get("framesDecoded");
+		}
+
+		@Override
+		public String toString() {
+			return this.raw;
+		}
+	}
+
+	private static RemoteVideoStats remoteVideoStats(OpenViduTestappUser user, String identity, String trackName) {
+		final String raw = String.valueOf(((JavascriptExecutor) user.getDriver())
+				.executeAsyncScript(REMOTE_VIDEO_STATS_SCRIPT, identity, trackName));
+		return new RemoteVideoStats(raw, raw.startsWith("{") ? JsonParser.parseString(raw).getAsJsonObject() : null);
+	}
+
+	/**
+	 * Waits until testapp instance 0 decodes the video of the remote participant
+	 * (its track named trackName, or its camera if that is null), received with
+	 * the given codec, at ANDROID_MIN_VIDEO_FPS or more over a window of at least
+	 * MIN_FRAMES_DECODED_WINDOW_MILLIS
+	 */
+	private void waitUntilRemoteVideoIsDecoded(OpenViduTestappUser user, String who, String remoteIdentity,
+			String trackName, String codec) throws InterruptedException {
+		final String video = (trackName == null ? "the camera" : "the video track " + trackName) + " of "
+				+ remoteIdentity;
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		RemoteVideoStats first = null;
+		RemoteVideoStats last = null;
+		long windowStart = 0;
+		while (System.currentTimeMillis() < deadline) {
+			last = remoteVideoStats(user, remoteIdentity, trackName);
+			if (last.stats() != null) {
+				if (first == null) {
+					first = last;
+					windowStart = System.currentTimeMillis();
+				} else {
+					long windowMillis = System.currentTimeMillis() - windowStart;
+					long frames = last.get("framesDecoded") - first.get("framesDecoded");
+					if (windowMillis >= MIN_FRAMES_DECODED_WINDOW_MILLIS
+							&& frames * 1000 >= ANDROID_MIN_VIDEO_FPS * windowMillis) {
+						Assertions.assertTrue(codec.equalsIgnoreCase(stringOrNull(last.stats(), "codec")),
+								who + " receives " + video + " with " + stringOrNull(last.stats(), "codec")
+										+ ", not " + codec);
+						log.info("{} decodes {} at {} fps (after {}): {}", who, video,
+								String.format("%.1f", frames * 1000d / windowMillis), secondsSince(start), last);
+						return;
+					}
+				}
+			}
+			Thread.sleep(500);
+		}
+		Assertions.fail(who + ": timeout waiting to decode " + video + " at " + ANDROID_MIN_VIDEO_FPS
+				+ " fps or more. First stats: " + first + ". Last stats: " + last);
+	}
+
+	/**
+	 * Waits until the frame width of the camera of the remote participant that
+	 * testapp instance 0 decodes is the same in three readings in a row, a second
+	 * apart, each with new frames decoded, and returns it
+	 */
+	private int waitUntilRemoteVideoWidthSettles(OpenViduTestappUser user, String who, String remoteIdentity)
+			throws InterruptedException {
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		RemoteVideoStats previous = null;
+		RemoteVideoStats last = null;
+		long width = -1;
+		int readings = 0;
+		while (readings < 3 && System.currentTimeMillis() < deadline) {
+			last = remoteVideoStats(user, remoteIdentity, null);
+			if (last.decodedMoreThan(previous)) {
+				readings = (last.get("frameWidth") == width) ? readings + 1 : 1;
+				width = last.get("frameWidth");
+			} else {
+				readings = 0;
+			}
+			previous = last;
+			Thread.sleep(1000);
+		}
+		Assertions.assertEquals(3, readings,
+				who + ": the frame width of the camera of " + remoteIdentity + " never settled. Last stats: " + last);
+		log.info("{} receives the camera of {} {} pixels wide (after {})", who, remoteIdentity, width,
+				secondsSince(start));
+		return (int) width;
+	}
+
+	/**
+	 * Waits until testapp instance 0 decodes new frames of the camera of the
+	 * remote participant at least this wide
+	 */
+	private void waitUntilRemoteVideoWidthAtLeast(OpenViduTestappUser user, String who, String remoteIdentity,
+			int width) throws InterruptedException {
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		RemoteVideoStats previous = null;
+		RemoteVideoStats last = null;
+		while (System.currentTimeMillis() < deadline) {
+			last = remoteVideoStats(user, remoteIdentity, null);
+			if (last.decodedMoreThan(previous) && last.get("frameWidth") >= width) {
+				log.info("{} receives the camera of {} {} pixels wide (at least {}, after {})", who, remoteIdentity,
+						last.get("frameWidth"), width, secondsSince(start));
+				return;
+			}
+			previous = last;
+			Thread.sleep(500);
+		}
+		Assertions.fail(who + ": timeout waiting for frames of the camera of " + remoteIdentity + " at least "
+				+ width + " pixels wide. Last stats: " + last);
+	}
+
+	/**
+	 * Waits until testapp instance 0 decodes no new frame of the camera of the
+	 * remote participant for 3 seconds
+	 */
+	private void waitUntilRemoteVideoStops(OpenViduTestappUser user, String who, String remoteIdentity)
+			throws InterruptedException {
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		RemoteVideoStats since = null;
+		RemoteVideoStats last = null;
+		long sinceMillis = 0;
+		while (System.currentTimeMillis() < deadline) {
+			last = remoteVideoStats(user, remoteIdentity, null);
+			if (last.stats() == null || since == null || last.decodedMoreThan(since)) {
+				since = last.stats() == null ? null : last;
+				sinceMillis = System.currentTimeMillis();
+			} else if (System.currentTimeMillis() - sinceMillis >= 3000) {
+				log.info("{} receives no video of the camera of {} (after {}): {}", who, remoteIdentity,
+						secondsSince(start), last);
+				return;
+			}
+			Thread.sleep(500);
+		}
+		Assertions.fail(who + ": timeout waiting for the camera of " + remoteIdentity + " to stop. Last stats: "
+				+ last);
 	}
 
 	// Android app helpers
@@ -1040,22 +1786,41 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/** The app's published track of the given source, once the server has it */
 	private TrackInfo androidTrack(TrackSource source) throws Exception {
+		return serverTrack(ANDROID, source);
+	}
+
+	/** The participant's published track of the given source, once the server has it */
+	private TrackInfo serverTrack(String identity, TrackSource source) throws Exception {
+		return serverTrack(identity, source.toString(), track -> track.getSource() == source);
+	}
+
+	/** The participant's published track of that name, once the server has it */
+	private TrackInfo serverTrack(String identity, String name) throws Exception {
+		return serverTrack(identity, name, track -> name.equals(track.getName()));
+	}
+
+	private TrackInfo serverTrack(String identity, String description, Predicate<TrackInfo> filter)
+			throws Exception {
 		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
 		while (true) {
-			ParticipantInfo participant = LK.getParticipant(ROOM, ANDROID).execute().body();
-			if (participant != null) {
-				for (TrackInfo track : participant.getTracksList()) {
-					if (track.getSource() == source) {
-						return track;
-					}
+			List<TrackInfo> tracks = serverTracks(identity);
+			for (TrackInfo track : tracks) {
+				if (filter.test(track)) {
+					return track;
 				}
 			}
 			if (System.currentTimeMillis() > deadline) {
-				Assertions.fail(ANDROID + " has no published " + source + " track in Room " + ROOM + ": "
-						+ participant);
+				Assertions.fail(identity + " has no published " + description + " track in Room " + ROOM + ": "
+						+ tracks);
 			}
 			Thread.sleep(250);
 		}
+	}
+
+	/** The participant's published tracks, as the server has them */
+	private static List<TrackInfo> serverTracks(String identity) throws IOException {
+		ParticipantInfo participant = LK.getParticipant(ROOM, identity).execute().body();
+		return participant == null ? List.of() : participant.getTracksList();
 	}
 
 	private void waitUntilServerSeesMuted(TrackInfo track, boolean muted) throws Exception {
@@ -1079,14 +1844,15 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	// Testapp helpers
 
 	/**
-	 * Runs the script in the testapp as the body of a function, waits for the
-	 * promise it may return, and fails if it throws or the promise rejects
+	 * Runs the script in the testapp as the body of a function, with the given
+	 * arguments in arguments[0], arguments[1]..., waits for the promise it may
+	 * return, and fails if it throws or the promise rejects
 	 */
-	private static void chromeRun(OpenViduTestappUser user, String script) {
+	private static void testappRun(OpenViduTestappUser user, String script, Object... arguments) {
 		Object result = ((JavascriptExecutor) user.getDriver())
 				.executeAsyncScript("const done = arguments[arguments.length - 1];"
 						+ "Promise.resolve().then(() => { " + script + " })"
-						+ ".then(() => done('ok'), e => done('error: ' + e));");
+						+ ".then(() => done('ok'), e => done('error: ' + e));", arguments);
 		Assertions.assertEquals("ok", result, "Script failed in the testapp: " + script);
 	}
 
@@ -1149,16 +1915,19 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			}
 			Thread.sleep(500);
 		}
-		Assertions.fail(browserName(user) + ": timeout waiting for " + description + ". Last value: " + last);
+		Assertions.fail(user.getBrowserUser().getClass().getSimpleName() + ": timeout waiting for " + description
+				+ ". Last value: " + last);
 	}
 
 	/**
 	 * Waits until the frame width of the remote video is the same in three samples
-	 * in a row, a second apart, and returns it
+	 * in a row, a second apart, and returns it. Within ANDROID_WAIT, like the
+	 * other waits on video that the emulator encodes
 	 */
 	private int waitUntilSubscriberFrameWidthSettles(OpenViduTestappUser user, WebElement video)
 			throws InterruptedException {
-		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
 		int width = -1;
 		int samples = 0;
 		while (samples < 3 && System.currentTimeMillis() < deadline) {
@@ -1168,20 +1937,42 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			Thread.sleep(1000);
 		}
 		Assertions.assertEquals(3, samples, "The frame width of the remote video never settled (last " + width + ")");
-		log.info("{} receives the Android app's video {} pixels wide", browserName(user), width);
+		log.info("{} receives the Android video {} pixels wide (after {})", browserName(user), width,
+				secondsSince(start));
 		return width;
 	}
 
-	private void waitUntilSubscriberFrameWidthAtLeast(OpenViduTestappUser user, WebElement video, int width) {
-		final JsonObject[] lastLayer = { new JsonObject() };
-		this.waitUntilAux(user, video, () -> {
-			lastLayer[0] = this.getSubscriberVideoLayer(user, video);
-			long frameWidth = this.getLayerCounter(lastLayer[0], "frameWidth");
-			return isStatPresent(frameWidth) && frameWidth >= width;
-		}, () -> "Timeout waiting for a frame width of at least " + width + ". "
-				+ describeSubscriberVideoLayer(lastLayer[0]));
-		log.info("{} receives the Android app's video {} pixels wide (at least {})", browserName(user),
-				this.getLayerCounter(lastLayer[0], "frameWidth"), width);
+	/**
+	 * Waits until the frame width of the remote video is at least this wide.
+	 * Within ANDROID_WAIT: the top layer of a video the emulator encodes needs the
+	 * bandwidth estimation to climb (up to 9 s from Firefox for Android)
+	 */
+	private void waitUntilSubscriberFrameWidthAtLeast(OpenViduTestappUser user, WebElement video, int width)
+			throws InterruptedException {
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_WAIT.toMillis();
+		JsonObject layer = new JsonObject();
+		while (true) {
+			try {
+				layer = this.getSubscriberVideoLayer(user, video);
+				long frameWidth = this.getLayerCounter(layer, "frameWidth");
+				if (isStatPresent(frameWidth) && frameWidth >= width) {
+					break;
+				}
+			} catch (Exception e) {
+				// The info dialog was not ready: read it again
+			}
+			Assertions.assertTrue(System.currentTimeMillis() < deadline, "Timeout waiting for a frame width of at least "
+					+ width + ". " + describeSubscriberVideoLayer(layer));
+			Thread.sleep(250);
+		}
+		log.info("{} receives the Android video {} pixels wide (at least {}, after {})", browserName(user),
+				this.getLayerCounter(layer, "frameWidth"), width, secondsSince(start));
+	}
+
+	/** The seconds since the given instant, for the logs of a wait: how close it came to its timeout */
+	private static String secondsSince(long startMillis) {
+		return String.format("%.1f s", (System.currentTimeMillis() - startMillis) / 1000d);
 	}
 
 	private static String browserName(OpenViduTestappUser user) {
