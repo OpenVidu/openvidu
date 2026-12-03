@@ -16,6 +16,14 @@
 # Safari is the only browser: macOS asks in a dialog whether any other may reach the local
 # network, where the virtual machine is, and a workflow cannot answer it.
 #
+# The tests run on two runners at once, with two versions of macOS, and must pass on at least
+# one: the workflow fails when they pass on none, which is what a broken server or testapp
+# gives, and warns when they pass on one only. A single runner is not enough to tell: GitHub
+# now and then assigns none to a macOS job and cancels it after 15 minutes, and an emulated
+# server is as fast as the runner it gets. The tests publish small, slow videos wherever they
+# are not about simulcast, because the server forwards the media on a single thread, which on
+# an emulated CPU loses packets when they come fast.
+#
 # Never print the logs of the deployment's containers here: this repository is public.
 name: OpenVidu E2E Safari tests
 on:
@@ -31,13 +39,6 @@ on:
       - "openvidu-test-browsers/src/main/java/io/openvidu/test/browsers/SafariUser.java"
   workflow_dispatch:
     inputs:
-      runner:
-        description: "macOS runner (arm64)"
-        type: choice
-        options:
-          - macos-15
-          - macos-26
-        default: macos-15
       rtc-engine:
         description: "RTC engine of the server"
         type: choice
@@ -58,14 +59,15 @@ concurrency:
 
 jobs:
   safari-e2e:
-    name: Safari E2E tests
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    name: Safari E2E tests on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    # TEMPORARY: the same job three times, to measure how reliable the tests are
+    # The job "Safari E2E tests" below gives the verdict
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        round: [1, 2, 3]
+        runner: [macos-15, macos-26]
     env:
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
@@ -197,8 +199,41 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openvidu-e2e-safari-tests-reports-${{ matrix.round }}
+          name: openvidu-e2e-safari-tests-reports-${{ matrix.runner }}
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
           if-no-files-found: ignore
+
+  verdict:
+    name: Safari E2E tests
+    needs: safari-e2e
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: The tests passed on at least one runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The step that runs the tests, in each job of this attempt: a job that got no runner
+          # has no such step
+          results=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name | startswith("Safari E2E tests on ")) |
+              "\(.name | sub("Safari E2E tests on "; "")): \([.steps[]? | select(.name == "Run the Safari tests") | .conclusion][0] // "not run")"')
+          echo "$results"
+          {
+            echo "### Safari E2E tests"
+            echo "$results" | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          passed=$(grep -c ': success$' <<<"$results" || true)
+          other=$(grep -v ': success$' <<<"$results" | paste -sd ',' - | sed 's/,/, /g' || true)
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::The Safari tests passed on no runner ($other)"
+            exit 1
+          fi
+          if [ -n "$other" ]; then
+            echo "::warning::The Safari tests passed on one runner only ($other)"
+          fi
