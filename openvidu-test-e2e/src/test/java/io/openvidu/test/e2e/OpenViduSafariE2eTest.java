@@ -27,6 +27,7 @@ import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebElement;
+import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import com.google.gson.JsonElement;
@@ -347,8 +348,10 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		return "#openvidu-instance-" + index;
 	}
 
+	/** The remote video of the testapp instance, which the page adds a moment after the track is subscribed. */
 	private WebElement remoteVideo(int instance) {
-		return safari.getDriver().findElement(By.cssSelector(instance(instance) + " video.remote"));
+		return safari.getWaiter().until(
+				ExpectedConditions.presenceOfElementLocated(By.cssSelector(instance(instance) + " video.remote")));
 	}
 
 	/**

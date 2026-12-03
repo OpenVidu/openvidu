@@ -165,8 +165,15 @@ jobs:
         run: |
           # Who uses the CPU while the tests run, every 20 seconds: the emulated server is slow
           # when the runner is, and this tells that apart from a failure of the tests
-          nohup bash -c 'while true; do echo "$(date +%T) $(ps -A -o %cpu=,comm= | awk "/qemu-system/ {q += \$1} /WebKit|Safari/ {s += \$1} /java/ {j += \$1} {t += \$1} END {printf \"qemu %d%% Safari %d%% java %d%% all %d%%\", q, s, j, t}")"; sleep 20; done' \
-            > "$RUNNER_TEMP/cpu.log" 2>&1 &
+          cat > "$RUNNER_TEMP/cpu.sh" <<'EOF'
+          while true; do
+            ps -A -o %cpu=,comm= | awk -v now="$(date +%T)" '
+              /qemu-system/ { qemu += $1 } /WebKit|Safari/ { safari += $1 } /java/ { java += $1 } { all += $1 }
+              END { printf "%s qemu %d Safari %d java %d all %d\n", now, qemu, safari, java, all }'
+            sleep 20
+          done
+          EOF
+          nohup bash "$RUNNER_TEMP/cpu.sh" > "$RUNNER_TEMP/cpu.log" 2>&1 &
           set +e
           mvn -B -Dtest="$TESTS" \
             -DAPP_URL=http://localhost:4200/ \
