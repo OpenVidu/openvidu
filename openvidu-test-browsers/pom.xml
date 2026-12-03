@@ -55,7 +55,7 @@
 		<version.gson>2.15.0</version.gson>
 		<version.jcodec>0.2.5</version.jcodec>
 		<version.junit>6.1.3</version.junit>
-		<version.appium>11.0.0</version.appium>
+		<version.appium>11.1.0</version.appium>
 	</properties>
 
 	<dependencies>
