@@ -15,17 +15,8 @@
 # Safari is the only browser: macOS asks in a dialog whether any other may reach the local
 # network, where the virtual machine is, and a workflow cannot answer it.
 #
-# The tests run on two versions of macOS, so of Safari, and must pass on both. Each has two
-# tries, the second on a new runner and only when the first did not pass: GitHub now and then
-# assigns no runner to a macOS job and cancels it after 15 minutes, and an emulated server is
-# as fast as the runner it gets, which on some nights is not enough for media to flow. For the
-# same reason a test that fails is run once more on the same runner. Nothing of this hides a
-# failure: the job "Safari E2E tests" gives the verdict and says which runner needed its second
-# try, and each job says which test passed on its second run only.
-#
-# The tests publish small, slow videos wherever they are not about simulcast, because the
-# server forwards the media on a single thread, which on an emulated CPU loses packets when
-# they come fast.
+# The job runs on macos-latest, so that a new macOS or a new Safari shows what it breaks as
+# soon as GitHub offers it.
 #
 # Never print the logs of the deployment's containers here: this repository is public.
 name: OpenVidu E2E Safari tests
@@ -62,21 +53,15 @@ concurrency:
 
 jobs:
   safari-e2e:
-    name: Safari E2E tests on ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    # The job "Safari E2E tests" below gives the verdict, after a second try where it is due
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-26]
-    env: &safari-env
+    name: Safari E2E tests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
-    steps: &safari-steps
+    steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -86,13 +71,14 @@ jobs:
           set -euo pipefail
           brew install colima docker qemu lima-additional-guestagents
           # QEMU, because the runner has no hardware virtualization for Colima's default driver
-          # With an address of its own, which Safari reaches directly for the media: Colima
-          # forwards TCP ports to localhost, not UDP ones
+          # With an address of its own, which Safari reaches directly: Colima forwards TCP
+          # ports to localhost, not the UDP ones of the media
           # 2 GB, which the server has to spare: the runner has 7 for the virtual machine,
           # Safari and the tests, and the machine keeps all the memory it once used
           colima start --vm-type qemu --cpu 3 --memory 2 --disk 30 --network-address
           VM_IP=$(colima ls -j | jq -r '.address // empty' | head -1)
           [ -n "$VM_IP" ] || { echo "The Colima virtual machine has no address"; exit 1; }
+          echo "$VM_IP" > "$RUNNER_TEMP/vm-ip"
           # The server alone, on the network of the virtual machine: no published ports, so
           # no proxy process and no address translation for each of them
           cat > "$RUNNER_TEMP/livekit.yaml" <<CONFIG
@@ -114,17 +100,28 @@ jobs:
             -e NODE_IP="$VM_IP" -e LIVEKIT_OPENVIDU_NODE_PRIVATE_IP="$VM_IP" \
             -e LIVEKIT_CONFIG="$(cat "$RUNNER_TEMP/livekit.yaml")" \
             docker.io/openvidu/openvidu-server-pro:main
-          # Colima forwards the server's port to localhost, where the tests and Safari find it
           for i in $(seq 1 100); do
-            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
-            if [ "$code" = 401 ]; then
-              echo "The server answers"
-              exit 0
-            fi
+            code=$(curl -s -m 3 -o /dev/null -w '%{http_code}' "http://$VM_IP:7880/rtc/validate" || true)
+            [ "$code" = 401 ] && break
             sleep 3
           done
-          echo "The server does not answer (last HTTP code: $code)"
-          exit 1
+          [ "$code" = 401 ] || { echo "The server does not answer (last HTTP code: $code)"; exit 1; }
+          echo "The server answers"
+          # Lima's guest agent looks for listening ports every 3 seconds, to forward them to
+          # localhost, and that takes a third of an emulated processor, as much as the media
+          # worker of the server: with it running, Safari sent only its lowest simulcast layer
+          # more often. Nothing needs it from here on
+          colima ssh -- sudo systemctl stop lima-guestagent < /dev/null
+          # The tests call the server API themselves, and macOS keeps their JVM out of the
+          # local network, where the virtual machine is (No route to host): a port of
+          # localhost for them, if the guest agent left none
+          if [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)" != 401 ]; then
+            colima ssh-config > "$RUNNER_TEMP/ssh-config"
+            ssh -F "$RUNNER_TEMP/ssh-config" -f -N -o ExitOnForwardFailure=yes -L 7880:127.0.0.1:7880 \
+              "$(awk '/^Host / { print $2; exit }' "$RUNNER_TEMP/ssh-config")" < /dev/null
+          fi
+          code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' http://localhost:7880/rtc/validate || true)
+          [ "$code" = 401 ] || { echo "The server does not answer on localhost (HTTP code: $code)"; exit 1; }
           EOF
           nohup bash -c 'bash "$RUNNER_TEMP/start-deployment.sh"; echo $? > "$RUNNER_TEMP/deployment.exit"' \
             > "$RUNNER_TEMP/deployment.log" 2>&1 &
@@ -170,8 +167,8 @@ jobs:
 
       - name: Wait for the deployment
         run: |
-          # Up to 45 minutes: the emulated virtual machine took up to 28 to be ready with three services
-          for i in $(seq 1 540); do
+          # Up to 30 minutes: the emulated virtual machine takes about 10 to be ready
+          for i in $(seq 1 360); do
             [ -f "$RUNNER_TEMP/deployment.exit" ] && break
             sleep 5
           done
@@ -182,152 +179,32 @@ jobs:
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
         run: |
-          # What the runner and the virtual machine are short of while the tests run: the CPU
-          # of the runner by process and its memory every 20 seconds, and the CPU of the virtual
-          # machine by process over 10 seconds of every minute. The emulated server is slow when the
-          # runner is, and this tells that apart from a failure of the tests
-          cat > "$RUNNER_TEMP/cpu.sh" <<'EOF'
-          while true; do
-            host=$(ps -A -o %cpu=,comm= | awk -v now="$(date +%T)" '
-              /qemu-system/ { qemu += $1 } /WebKit|Safari/ { safari += $1 } /java/ { java += $1 } { all += $1 }
-              END { printf "%s qemu %d Safari %d java %d all %d", now, qemu, safari, java, all }')
-            swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{ print $6 }')
-            free=$(memory_pressure 2>/dev/null | awk '/free percentage/ { print $NF }')
-            top=$(ps -A -o %cpu=,comm= | awk '
-              { cpu = $1; $1 = ""; count = split($0, path, "/"); name = path[count]; sub(/^ */, "", name); by[name] += cpu }
-              END { for (name in by) if (by[name] >= 5) printf "%d %s\n", by[name], name }' | sort -rn | head -8 | paste -sd, -)
-            echo "$host | host: swap used $swap, memory free $free | top: $top"
-            sleep 20
-          done
-          EOF
-          # One session for all the samples: a new one each time is a load for the machine
-          cat > "$RUNNER_TEMP/vm.sh" <<'EOF'
-          while true; do
-            top -b -n 2 -d 10 -w 160 </dev/null | awk -v now="$(date +%T)" '
-              /^top -/ { round++ }
-              round < 2 { next }
-              /^%Cpu/ { gsub(/,/, " "); cpu = sprintf("user %s system %s idle %s waiting %s softirq %s", $2, $4, $8, $10, $14) }
-              /^ *[0-9]+ / && $9 + 0 >= 3 && shown < 8 { top = top sprintf("%s%d %s", shown++ ? "," : "", $9, $12) }
-              END { printf "%s vm: %s | top: %s\n", now, cpu, top }'
-            sleep 50
-          done
-          EOF
-          nohup bash "$RUNNER_TEMP/cpu.sh" > "$RUNNER_TEMP/cpu.log" 2>&1 &
-          nohup bash -c 'while true; do colima ssh -- bash -s < "$RUNNER_TEMP/vm.sh"; sleep 10; done' \
-            > "$RUNNER_TEMP/vm.log" 2>&1 &
           set +e
-          # A test that fails is run once more: it only fails the job when it fails twice
+          # Safari reaches the server at the address of the virtual machine, the tests on localhost
           mvn -B -Dtest="$TESTS" \
-            -Dsurefire.rerunFailingTestsCount=1 \
             -DAPP_URL=http://localhost:4200/ \
             -DLIVEKIT_URL=ws://localhost:7880/ \
+            -DTESTAPP_LIVEKIT_URL="ws://$(cat "$RUNNER_TEMP/vm-ip"):7880/" \
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
             test | tee "$RUNNER_TEMP/tests.log"
           result=${PIPESTATUS[0]}
-          # What a slow runner kept the tests from checking, or made them do twice
-          grep -o "NOT CHECKED on this machine: [^.]*\|SERVER TOO SLOW, joining again" "$RUNNER_TEMP/tests.log" | sort | uniq -c |
+          # What the tests could not check, because Safari sent only its lowest simulcast layer
+          grep -o "NOT CHECKED on this machine: [^.]*" "$RUNNER_TEMP/tests.log" | sort | uniq -c |
             while read -r count what; do echo "::warning::$what ($count)"; done
-          # Surefire lists as [WARNING] the tests that failed and then passed
-          grep -o '^\[WARNING\] io\.openvidu[A-Za-z0-9_.]*' "$RUNNER_TEMP/tests.log" | sort -u |
-            while read -r level test; do echo "::warning::PASSED ON ITS SECOND RUN ONLY: ${test##*.}"; done
           exit "$result"
 
-      - name: State of the containers
-        if: always()
+      - name: State of the server container
+        if: failure()
         run: |
-          cat "$RUNNER_TEMP/cpu.log" "$RUNNER_TEMP/vm.log" 2>/dev/null || true
-          command -v docker >/dev/null || exit 0
+          command -v docker > /dev/null || exit 0
           docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
-          # Where packets were dropped, if anywhere: counters only, of the network interfaces
-          # of the virtual machine and of the UDP sockets of the server
-          perl -e 'alarm 30; exec @ARGV' colima ssh -- ip -s link </dev/null 2>/dev/null |
-            awk '/^[0-9]+: / { name = $2 } /RX:|TX:/ { kind = $1; getline; print "interface " name, kind, "packets", $2, "errors", $3, "dropped", $4 }' || true
-          perl -e 'alarm 30; exec @ARGV' docker exec openvidu cat /proc/net/snmp 2>/dev/null | grep '^Udp:' || true
 
       - name: Upload the test reports
-        # Also of a job that passed: a test that passed on its second run left its screenshots
-        if: ${{ !cancelled() }}
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openvidu-e2e-safari-tests-reports-${{ github.job }}-${{ matrix.runner }}
+          name: openvidu-e2e-safari-tests-reports
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
           if-no-files-found: ignore
-
-  second-try-plan:
-    name: Runners that need a second try
-    needs: safari-e2e
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    outputs:
-      runners: ${{ steps.plan.outputs.runners }}
-    steps:
-      - name: The runners where the tests did not pass
-        id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # The step that runs the tests, in each job of this attempt: a job that got no runner
-          # has no such step
-          runners=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | test("^Safari E2E tests on [a-z0-9.-]+$")) |
-              select(([.steps[]? | select(.name == "Run the Safari tests") | .conclusion][0] // "not run") != "success") |
-              .name | sub("Safari E2E tests on "; "")' | jq -R . | jq -sc .)
-          echo "Second try on: $runners"
-          echo "runners=$runners" >> "$GITHUB_OUTPUT"
-
-  safari-e2e-again:
-    name: Safari E2E tests on ${{ matrix.runner }}, second try
-    needs: second-try-plan
-    if: ${{ !cancelled() && needs.second-try-plan.outputs.runners != '[]' }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON(needs.second-try-plan.outputs.runners) }}
-    env: *safari-env
-    steps: *safari-steps
-
-  verdict:
-    name: Safari E2E tests
-    needs: [safari-e2e, second-try-plan, safari-e2e-again]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    steps:
-      - name: The tests passed on every runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # One line per runner: the step that runs the tests in its first job and, when there
-          # was one, in its second
-          results=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | test("^Safari E2E tests on [a-z0-9.-]+(, second try)?$")) |
-              {runner: (.name | sub("Safari E2E tests on "; "") | sub(", second try"; "")),
-               second: (.name | endswith(", second try")),
-               tests: ([.steps[]? | select(.name == "Run the Safari tests") | .conclusion][0] // "not run")}' |
-            jq -rs 'group_by(.runner)[] |
-              .[0].runner + ": " + (sort_by(.second) | map((if .second then "second try " else "" end) + .tests) | join(", "))')
-          echo "$results"
-          {
-            echo "### Safari E2E tests"
-            echo "$results" | sed 's/^/- /'
-          } >> "$GITHUB_STEP_SUMMARY"
-          [ -n "$results" ] || { echo "::error::No job ran the Safari tests"; exit 1; }
-          failed=$(grep -v 'success$' <<<"$results" | paste -sd ';' - | sed 's/;/; /g' || true)
-          again=$(grep 'second try success$' <<<"$results" | paste -sd ';' - | sed 's/;/; /g' || true)
-          if [ -n "$again" ]; then
-            echo "::warning::The Safari tests needed a second runner ($again)"
-          fi
-          if [ -n "$failed" ]; then
-            echo "::error::The Safari tests did not pass ($failed)"
-            exit 1
-          fi

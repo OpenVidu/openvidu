@@ -1,12 +1,7 @@
 package io.openvidu.test.e2e;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -33,9 +28,6 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
-import io.livekit.server.AccessToken;
-import io.livekit.server.RoomJoin;
-import io.livekit.server.RoomName;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.VideoLayer;
 import livekit.LivekitModels.VideoQuality;
@@ -79,23 +71,8 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	// The default names of the two testapp instances
 	private static final String[] PARTICIPANT = { "TestParticipant0", "TestParticipant1" };
 
-	// What the two participants of a test publish when the test is not about
-	// simulcast: a small video, a single layer, a few frames per second. The
-	// server of CI runs on an emulated CPU, where the single thread that forwards
-	// the media keeps up with few packets per second: with more it loses them, and
-	// the videos freeze
-	private static final int SMALL_VIDEO_WIDTH = 320;
-	private static final int SMALL_VIDEO_HEIGHT = 240;
-	private static final int LOW_FRAME_RATE = 10;
-
-	// A video that keeps decoding new frames at this rate is playing: a frozen one
-	// decodes none. Not MIN_FRAMES_DECODED_FPS: the emulated server of CI forwards
-	// too slowly for that now and then
-	private static final long SAFARI_MIN_VIDEO_FPS = 1;
-
 	// These tests cannot be reproduced without a Mac: a failed one leaves pictures
-	// of the screen and of the page, taken before Safari is closed, and logs what
-	// each participant was sending and receiving
+	// of the screen and of the page, taken before Safari is closed
 	private static final Path SCREENSHOTS_DIR = Path.of("target", "safari-screenshots").toAbsolutePath();
 
 	private OpenViduTestappUser safari;
@@ -106,7 +83,6 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	@RegisterExtension
 	final TestExecutionExceptionHandler evidenceOfFailedTest = (context, throwable) -> {
 		this.saveScreenshots(context.getRequiredTestMethod().getName());
-		this.logMedia(context.getRequiredTestMethod().getName());
 		throw throwable;
 	};
 
@@ -176,9 +152,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 1);
 			this.waitAndClick(safari, camera);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackUnmuted", "RoomEvent", 1);
-			// An unmuted camera is a new capture, at the camera's own frame rate
-			this.limitCameraFrameRate(publisher);
-			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber), SAFARI_MIN_VIDEO_FPS);
+			this.waitUntilSubscriberFramesDecodedIncrease(safari, remoteVideo(subscriber));
 			this.setMicrophoneEnabled(publisher, false);
 			safari.getEventManager().waitUntilEventReaches(subscriber, "trackMuted", "RoomEvent", 2);
 			this.setMicrophoneEnabled(publisher, true);
@@ -207,8 +181,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * A Safari participant publishes its camera with simulcast and another one,
 	 * subscribed to it, asks for its lowest layer and then for the highest again:
 	 * Safari as the publisher of the layers and as the subscriber that switches
-	 * between them. Only one publishes, so that the machine has CPU left to encode
-	 * more than the lowest layer.
+	 * between them.
 	 */
 	@Test
 	@DisplayName("Safari: simulcast layers")
@@ -275,16 +248,15 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.unpublishCamera(safari, 0, 1);
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnpublished", "RoomEvent", 1);
 		this.publishCamera(safari, 0, 3);
-		this.limitCameraFrameRate(0);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 3);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
 
 		// TestParticipant1 unsubscribes from that video and subscribes to it again
 		this.waitAndClick(safari, instance(1) + " .toggle-video-subscribed");
 		safari.getEventManager().waitUntilEventReaches(1, "trackUnsubscribed", "ParticipantEvent", 2);
 		this.waitAndClick(safari, instance(1) + " .toggle-video-subscribed");
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 4);
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
 
 		// And loses its signal connection and resumes the session
 		this.simulateScenario(safari, 1, "signal-reconnect", 1);
@@ -376,14 +348,9 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * both publish their video with it and without a backup codec.
 	 */
 	private void joinTwoParticipants(boolean single, String codec) throws Exception {
-		this.joinRetryingOnce(() -> this.joinTwoParticipantsOnce(single, codec));
-	}
-
-	private void joinTwoParticipantsOnce(boolean single, String codec) throws Exception {
 		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
-		this.recordSignalConnections();
 		for (int i = 0; i < 2; i++) {
-			this.addPublisher(safari, true, false, false, false, true, true, SMALL_VIDEO_WIDTH, SMALL_VIDEO_HEIGHT, null);
+			this.addPublisher(safari, true, true, false, false, true, true, null, null, null);
 			if (codec != null) {
 				this.forceCodec(safari, i, codec);
 			}
@@ -393,84 +360,18 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		}
 		this.connect(0);
 		safari.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
-		this.limitCameraFrameRate(0);
 		this.connect(1);
 		safari.getEventManager().waitUntilEventReaches(1, "localTrackPublished", "RoomEvent", 2);
-		this.limitCameraFrameRate(1);
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
 		safari.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
 		this.assertPeerConnections(safari, 0, single);
 		this.assertPeerConnections(safari, 1, single);
 	}
 
-	/**
-	 * The testapp instance connects to the Room. livekit-client only says that the
-	 * server refused it or that the connection was lost, so on either the test
-	 * fails at once with what the server answers to a join request at that moment.
-	 */
 	private void connect(int instance) throws Exception {
 		this.setConnectionSettings(safari);
 		this.waitAndClick(safari, instance(instance) + " .connect-btn");
-		final long deadline = System.currentTimeMillis() + 40000;
-		while (System.currentTimeMillis() < deadline) {
-			if (safari.getEventManager().getNumEvents(instance, "connected-RoomEvent").get() > 0) {
-				return;
-			}
-			if (safari.getEventManager().getNumEvents(instance, "disconnected-RoomEvent").get() > 0) {
-				this.failToConnect(PARTICIPANT[instance] + " could not connect to the Room");
-			}
-			Thread.sleep(250);
-		}
-		this.failToConnect(PARTICIPANT[instance] + " did not connect to the Room in 40 s");
-	}
-
-	/** A participant that could not connect although the server accepts its join request. */
-	private static class ServerTooSlow extends AssertionError {
-		private static final long serialVersionUID = 1L;
-
-		ServerTooSlow(String message) {
-			super(message);
-		}
-	}
-
-	/**
-	 * Fails a connection with what the page and the server say about it. When the
-	 * server accepts a join request and the page has no refusal from it, the
-	 * WebSocket of livekit-client timed out or the participant lost its connection:
-	 * the server of CI, on an emulated CPU, was too slow for the 15 seconds that
-	 * livekit-client gives a connection.
-	 */
-	private void failToConnect(String what) {
-		final String page = this.signalConnections();
-		final String server = this.serverAnswerToJoin();
-		final String message = what + ". " + page + ". " + server;
-		if (!page.contains("/validate HTTP 4") && (server.contains("HTTP 200") || server.contains("no answer"))) {
-			throw new ServerTooSlow(message);
-		}
-		Assertions.fail(message);
-	}
-
-	@FunctionalInterface
-	private interface Join {
-		void run() throws Exception;
-	}
-
-	/** Joins, and once more in a new Safari when the server was too slow to connect a participant. */
-	private void joinRetryingOnce(Join join) throws Exception {
-		try {
-			join.run();
-		} catch (ServerTooSlow e) {
-			log.warn("SERVER TOO SLOW, joining again in a new Safari: {}", e.getMessage());
-			if (safari != null) {
-				this.testappUsers.remove(safari);
-				this.browserUsers.remove(safari.getBrowserUser());
-				safari.dispose();
-				safari = null;
-			}
-			this.closeAllRooms(LK);
-			Thread.sleep(10000);
-			join.run();
-		}
+		safari.getEventManager().waitUntilEventReaches(instance, "connected", "RoomEvent", 1);
 	}
 
 	/**
@@ -496,104 +397,21 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 					}
 					return found;
 				};
-				const url = set('livekit-url', arguments[0]);
+				set('livekit-url', arguments[0]);
 				const key = set('livekit-api-key', arguments[1]);
 				const secret = set('livekit-api-secret', arguments[2]);
-				return [url, key, secret === arguments[2]];
+				return [null, key, secret === arguments[2]];
 				""", url, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
-		if (!url.equals(found.get(0)) || !LIVEKIT_API_KEY.equals(found.get(1))
-				|| !Boolean.TRUE.equals(found.get(2))) {
-			log.warn("The connection settings of the page were not what the harness typed (URL: \"{}\","
-					+ " API key: \"{}\", API secret right: {}): they are set now", found.get(0), found.get(1),
-					found.get(2));
+		if (!LIVEKIT_API_KEY.equals(found.get(1)) || !Boolean.TRUE.equals(found.get(2))) {
+			log.warn("The connection settings of the page were not what the harness typed (API key: \"{}\","
+					+ " API secret right: {}): they are set now", found.get(1), found.get(2));
 		}
-	}
-
-	/**
-	 * Makes the page keep what happens to its signal connections: each WebSocket
-	 * opened, closed or failed, and the server's answer to each validation that
-	 * livekit-client asks for after a failure. livekit-client reports none of it,
-	 * and Safari's WebDriver gives no access to the console. Without the query
-	 * strings, which carry the tokens.
-	 */
-	private void recordSignalConnections() {
-		((JavascriptExecutor) safari.getDriver()).executeScript("""
-				const seen = window.__signalConnections = [];
-				const path = url => String(url).split('?')[0];
-				const NativeWebSocket = window.WebSocket;
-				window.WebSocket = function (url, protocols) {
-					const ws = protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
-					ws.addEventListener('open', () => seen.push(path(url) + ' open'));
-					ws.addEventListener('error', () => seen.push(path(url) + ' error'));
-					ws.addEventListener('close', e => seen.push(path(url) + ' closed ' + e.code + ' ' + e.reason));
-					return ws;
-				};
-				window.WebSocket.prototype = NativeWebSocket.prototype;
-				for (const state of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
-					window.WebSocket[state] = NativeWebSocket[state];
-				}
-				const nativeFetch = window.fetch;
-				window.fetch = async function (...args) {
-					const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url);
-					if (!String(url).includes('/validate')) {
-						return nativeFetch.apply(this, args);
-					}
-					try {
-						const response = await nativeFetch.apply(this, args);
-						const text = await response.clone().text();
-						seen.push(path(url) + ' HTTP ' + response.status + ' ' + text.slice(0, 200));
-						return response;
-					} catch (e) {
-						seen.push(path(url) + ' failed: ' + e);
-						throw e;
-					}
-				};
-				""");
-	}
-
-	private String signalConnections() {
-		try {
-			return "Signal connections of the page: " + ((JavascriptExecutor) safari.getDriver())
-					.executeScript("return JSON.stringify(window.__signalConnections || null);");
-		} catch (Exception e) {
-			return "Signal connections of the page: unknown (" + e.getMessage() + ")";
-		}
-	}
-
-	/** The answer of the server's /rtc/validate to a participant that may join the Room. */
-	private String serverAnswerToJoin() {
-		try {
-			final AccessToken token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
-			token.setIdentity("join-probe");
-			token.addGrants(new RoomJoin(true), new RoomName(ROOM));
-			final String url = LIVEKIT_URL.replaceFirst("^ws", "http") + "rtc/validate?access_token=" + token.toJwt();
-			final HttpResponse<String> response = HttpClient.newHttpClient().send(
-					HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10)).GET().build(),
-					HttpResponse.BodyHandlers.ofString());
-			final String body = response.body().strip();
-			return "A join request gets HTTP " + response.statusCode() + " from the server: "
-					+ body.substring(0, Math.min(300, body.length()));
-		} catch (Exception e) {
-			return "A join request gets no answer from the server: " + e;
-		}
-	}
-
-	/** The camera of the testapp instance captures LOW_FRAME_RATE frames per second from now on. */
-	private void limitCameraFrameRate(int instance) {
-		final Object frameRate = ((JavascriptExecutor) safari.getDriver()).executeAsyncScript(
-				"const done = arguments[arguments.length - 1];"
-						+ "const camera = [...window['room_' + arguments[0]].localParticipant.videoTrackPublications.values()][0];"
-						+ "const track = camera.track.mediaStreamTrack;"
-						+ "track.applyConstraints({ frameRate: arguments[1] })"
-						+ ".then(() => done(track.getSettings().frameRate), e => done('failed: ' + e));",
-				instance, LOW_FRAME_RATE);
-		log.info("Frame rate of the camera of {}: {}", PARTICIPANT[instance], frameRate);
 	}
 
 	/** Each plays the video of the other, with the given codec, and hears it. */
 	private void assertMediaBothWays(String codec) throws Exception {
 		for (int subscriber = 0; subscriber < 2; subscriber++) {
-			this.waitUntilSubscriberDecodes(safari, subscriber, codec, 0, SAFARI_MIN_VIDEO_FPS);
+			this.waitUntilSubscriberDecodes(safari, subscriber, codec);
 			this.waitUntilRemoteAudioIsAudible(safari, subscriber, PARTICIPANT[1 - subscriber]);
 		}
 	}
@@ -612,20 +430,9 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	/**
 	 * TestParticipant0 publishes a camera with simulcast and a microphone, and
 	 * TestParticipant1 only subscribes to them, both with a single peer connection.
-	 * Only one publishes so that the machine has CPU left to encode more than the
-	 * lowest layer: with two, Safari sent nothing else on the runners of CI.
 	 */
 	private void joinPublisherAndSubscriber(boolean dynacast, boolean adaptiveStream) throws Exception {
-		this.joinRetryingOnce(() -> this.joinPublisherAndSubscriberOnce(dynacast, adaptiveStream));
-		// Adaptive stream sends nothing to a video element out of the page's view
-		this.scrollIntoView(this.remoteVideo(1));
-		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8", 0, SAFARI_MIN_VIDEO_FPS);
-		this.waitUntilRemoteAudioIsAudible(safari, 1, PARTICIPANT[0]);
-	}
-
-	private void joinPublisherAndSubscriberOnce(boolean dynacast, boolean adaptiveStream) throws Exception {
 		safari = setupBrowserAndConnectToOpenViduTestapp("safari");
-		this.recordSignalConnections();
 		this.addPublisher(safari, false, true, dynacast, false, true, true, null, null, null);
 		this.addSubscriber(safari, adaptiveStream);
 		this.connect(0);
@@ -634,6 +441,10 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		safari.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
 		this.assertPeerConnections(safari, 0, true);
 		this.assertPeerConnections(safari, 1, true);
+		// Adaptive stream sends nothing to a video element out of the page's view
+		this.scrollIntoView(this.remoteVideo(1));
+		this.waitUntilSubscriberDecodes(safari, 1, "video/VP8");
+		this.waitUntilRemoteAudioIsAudible(safari, 1, PARTICIPANT[0]);
 	}
 
 	private void scrollIntoView(WebElement element) {
@@ -709,11 +520,12 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 	/**
 	 * TestParticipant1 must receive the camera of TestParticipant0 wider than its
 	 * lowest layer, within a minute, as long as TestParticipant0 sends a wider
-	 * one. On a machine where Safari cannot afford more than its lowest layer (its
-	 * estimate of the bandwidth collapses against the emulated server of CI),
-	 * there is nothing wider to receive: that is logged, with the words the
-	 * workflow looks for, and not taken as a failure of the server. Not as wide as
-	 * the highest layer either: a publisher short of CPU stops encoding it.
+	 * one. Against the emulated server of CI, Safari's estimate of the bandwidth
+	 * now and then stays near its starting 300 kbps, where it sends its lowest
+	 * layer only: there is nothing wider to receive then. That is logged, with
+	 * the words the workflow looks for, and not taken as a failure of the server.
+	 * Not as wide as the highest layer either: a publisher short of CPU stops
+	 * encoding it.
 	 */
 	private void assertSubscriberGetsHigherLayerIfSent(int low, String when) throws Exception {
 		final WebElement video = this.remoteVideo(1);
@@ -777,76 +589,6 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			return "Diagnostics: " + ((JavascriptExecutor) safari.getDriver()).executeAsyncScript(script, PARTICIPANT[0]);
 		} catch (Exception e) {
 			return "Diagnostics: unavailable (" + e.getMessage() + ")";
-		}
-	}
-
-	/**
-	 * Logs what each participant of a failed test sends and receives, twice, 3
-	 * seconds apart: whether a video that does not play is not being sent, is lost
-	 * on its way or is not decoded. Counters only, as the page has them.
-	 */
-	private void logMedia(String test) {
-		if (safari == null) {
-			return;
-		}
-		final String script = """
-				const done = arguments[arguments.length - 1];
-				const snapshot = async () => {
-					const out = {};
-					for (const i of [0, 1]) {
-						const room = window['room_' + i];
-						if (!room || !room.localParticipant) {
-							continue;
-						}
-						const me = { room: room.state };
-						for (const publication of room.localParticipant.trackPublications.values()) {
-							const track = publication.track;
-							if (!track || !track.sender) {
-								continue;
-							}
-							const sent = { muted: publication.isMuted, capture: track.mediaStreamTrack.readyState };
-							(await track.sender.getStats()).forEach(s => {
-								if (s.type === 'outbound-rtp') {
-									sent[s.rid || 'rtp'] = [s.packetsSent, s.framesEncoded, s.qualityLimitationReason,
-										s.nackCount, s.pliCount].filter(v => v !== undefined).join('/');
-								}
-								if (s.type === 'candidate-pair' && s.availableOutgoingBitrate !== undefined) {
-									me.availableOutgoingBitrate = Math.round(s.availableOutgoingBitrate);
-								}
-							});
-							me['sends ' + publication.kind] = sent;
-						}
-						for (const remote of room.remoteParticipants.values()) {
-							for (const publication of remote.trackPublications.values()) {
-								const track = publication.track;
-								const received = { muted: publication.isMuted, subscribed: !!track };
-								if (track && track.receiver) {
-									(await track.receiver.getStats()).forEach(s => {
-										if (s.type === 'inbound-rtp') {
-											received.rtp = [s.packetsReceived, s.packetsLost, s.framesReceived,
-												s.framesDecoded, s.nackCount, s.pliCount].filter(v => v !== undefined).join('/');
-										}
-									});
-								}
-								me['receives ' + publication.kind] = received;
-							}
-						}
-						out[room.localParticipant.identity] = me;
-					}
-					return out;
-				};
-				(async () => {
-					const first = await snapshot();
-					await new Promise(resolve => setTimeout(resolve, 3000));
-					return JSON.stringify({ first, after3s: await snapshot() });
-				})().then(done, e => done('unavailable: ' + e));
-				""";
-		try {
-			log.info("Media of the failed test {} (sent: packets/frames encoded/limited by/NACKs/PLIs; received:"
-					+ " packets/lost/frames/decoded/NACKs/PLIs): {}", test,
-					((JavascriptExecutor) safari.getDriver()).executeAsyncScript(script));
-		} catch (Exception e) {
-			log.warn("Could not log the media of the failed test {}: {}", test, e.getMessage());
 		}
 	}
 
