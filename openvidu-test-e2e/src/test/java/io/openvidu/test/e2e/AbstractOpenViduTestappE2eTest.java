@@ -1251,6 +1251,12 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 	/** Same, for the remote video at the given position in the instance. */
 	protected void waitUntilSubscriberDecodes(OpenViduTestappUser user, int instance, String codec, int videoIndex)
 			throws Exception {
+		this.waitUntilSubscriberDecodes(user, instance, codec, videoIndex, MIN_FRAMES_DECODED_FPS);
+	}
+
+	/** Same, with another minimum frame rate (see waitUntilSubscriberFramesDecodedIncrease). */
+	protected void waitUntilSubscriberDecodes(OpenViduTestappUser user, int instance, String codec, int videoIndex,
+			long minFps) throws Exception {
 		final By videos = By.cssSelector("#openvidu-instance-" + instance + " video.remote");
 		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
 		String received = null;
@@ -1278,7 +1284,8 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 					+ ": expected " + codec + " but was " + received + ". Remote videos of the instance: " + all
 					+ ". Subscriber PeerConnection: " + this.subscriberConnectionDiagnostics(user, instance));
 		}
-		this.waitUntilSubscriberFramesDecodedIncrease(user, user.getDriver().findElements(videos).get(videoIndex));
+		this.waitUntilSubscriberFramesDecodedIncrease(user, user.getDriver().findElements(videos).get(videoIndex),
+				minFps);
 	}
 
 	/**

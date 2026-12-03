@@ -61,14 +61,8 @@ jobs:
     name: Safari E2E tests
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 90
-    # TEMPORARY: both engines, until the nightly image of the server serves a single peer
-    # connection with mediasoup
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [mediasoup, pion]
     env:
-      RTC_ENGINE: ${{ matrix.engine }}
+      RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -199,7 +193,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openvidu-e2e-safari-tests-reports-${{ matrix.engine }}
+          name: openvidu-e2e-safari-tests-reports
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/safari-screenshots
