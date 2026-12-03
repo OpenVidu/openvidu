@@ -175,10 +175,10 @@ jobs:
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
         run: |
-          # What the runner and the virtual machine are short of while the tests run, every 20
-          # seconds: the CPU of the runner by process, its memory, and the CPU, the memory and
-          # the waits for the disk inside the virtual machine. The emulated server is slow when
-          # the runner is, and this tells that apart from a failure of the tests
+          # What the runner and the virtual machine are short of while the tests run: the CPU
+          # of the runner by process and its memory every 20 seconds, and the CPU of the virtual
+          # machine by process over 10 seconds of every 20. The emulated server is slow when the
+          # runner is, and this tells that apart from a failure of the tests
           cat > "$RUNNER_TEMP/cpu.sh" <<'EOF'
           while true; do
             host=$(ps -A -o %cpu=,comm= | awk -v now="$(date +%T)" '
@@ -186,14 +186,28 @@ jobs:
               END { printf "%s qemu %d Safari %d java %d all %d", now, qemu, safari, java, all }')
             swap=$(sysctl -n vm.swapusage 2>/dev/null | awk '{ print $6 }')
             free=$(memory_pressure 2>/dev/null | awk '/free percentage/ { print $NF }')
-            # At most 10 seconds for the virtual machine to answer
-            vm=$(perl -e 'alarm 10; exec @ARGV' colima ssh -- vmstat 1 2 </dev/null 2>/dev/null | tail -1 |
-              awk '{ printf "running %s blocked %s free %dM swapped in %s out %s user %s system %s idle %s waiting %s", $1, $2, $4 / 1024, $7, $8, $13, $14, $15, $16 }')
-            echo "$host | host: swap used $swap, memory free $free | vm: ${vm:-no answer}"
+            top=$(ps -A -o %cpu=,comm= | awk '
+              { cpu = $1; $1 = ""; count = split($0, path, "/"); name = path[count]; sub(/^ */, "", name); by[name] += cpu }
+              END { for (name in by) if (by[name] >= 5) printf "%d %s\n", by[name], name }' | sort -rn | head -8 | paste -sd, -)
+            echo "$host | host: swap used $swap, memory free $free | top: $top"
             sleep 20
           done
           EOF
+          # One session for all the samples: a new one each time is a load for the machine
+          cat > "$RUNNER_TEMP/vm.sh" <<'EOF'
+          while true; do
+            top -b -n 2 -d 10 -w 160 </dev/null | awk -v now="$(date +%T)" '
+              /^top -/ { round++ }
+              round < 2 { next }
+              /^%Cpu/ { gsub(/,/, " "); cpu = sprintf("user %s system %s idle %s waiting %s softirq %s", $2, $4, $8, $10, $14) }
+              /^ *[0-9]+ / && $9 + 0 >= 3 && shown < 8 { top = top sprintf("%s%d %s", shown++ ? "," : "", $9, $12) }
+              END { printf "%s vm: %s | top: %s\n", now, cpu, top }'
+            sleep 10
+          done
+          EOF
           nohup bash "$RUNNER_TEMP/cpu.sh" > "$RUNNER_TEMP/cpu.log" 2>&1 &
+          nohup bash -c 'while true; do colima ssh -- bash -s < "$RUNNER_TEMP/vm.sh"; sleep 10; done' \
+            > "$RUNNER_TEMP/vm.log" 2>&1 &
           set +e
           # A test that fails is run once more: it only fails the job when it fails twice
           mvn -B -Dtest="$TESTS" \
@@ -214,9 +228,14 @@ jobs:
       - name: State of the containers
         if: always()
         run: |
-          cat "$RUNNER_TEMP/cpu.log" 2>/dev/null || true
+          cat "$RUNNER_TEMP/cpu.log" "$RUNNER_TEMP/vm.log" 2>/dev/null || true
           command -v docker >/dev/null || exit 0
           docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
+          # Where packets were dropped, if anywhere: counters only, of the network interfaces
+          # of the virtual machine and of the UDP sockets of the server
+          perl -e 'alarm 30; exec @ARGV' colima ssh -- ip -s link </dev/null 2>/dev/null |
+            awk '/^[0-9]+: / { name = $2 } /RX:|TX:/ { kind = $1; getline; print "interface " name, kind, "packets", $2, "errors", $3, "dropped", $4 }' || true
+          perl -e 'alarm 30; exec @ARGV' docker exec openvidu cat /proc/net/snmp 2>/dev/null | grep '^Udp:' || true
 
       - name: Upload the test reports
         # Also of a job that passed: a test that passed on its second run left its screenshots
