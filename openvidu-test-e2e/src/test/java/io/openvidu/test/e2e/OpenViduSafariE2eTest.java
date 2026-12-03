@@ -574,7 +574,7 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 		final String sent = this.getLayersAsString(safari, camera).replaceAll("\\s+", " ");
 		this.closeInfoDialog();
 		Assertions.fail("After a minute, " + PARTICIPANT[0] + (encodes ? " does not encode" : " still encodes")
-				+ " the highest layer of its camera. Layers it sends: " + sent);
+				+ " the highest layer of its camera. Layers it sends: " + sent + ". " + this.layerDiagnostics());
 	}
 
 	/**
@@ -618,10 +618,52 @@ public class OpenViduSafariE2eTest extends AbstractOpenViduTestappE2eTest {
 			this.closeInfoDialog();
 			Assertions.fail("A minute " + when + ", " + PARTICIPANT[1] + " receives the camera of " + PARTICIPANT[0] + " "
 					+ width + " pixels wide, no wider than its lowest layer (" + low + "). Layers that "
-					+ PARTICIPANT[0] + " sends: " + sent.replaceAll("\\s+", " "));
+					+ PARTICIPANT[0] + " sends: " + sent.replaceAll("\\s+", " ") + ". " + this.layerDiagnostics());
 		}
 		log.info("{} receives the camera of {} {} pixels wide {} (lowest layer: {})", PARTICIPANT[1], PARTICIPANT[0],
 				width, when, low);
+	}
+
+	/**
+	 * Why a subscriber may not get a higher layer, as the page knows it: which
+	 * encodings the publisher has enabled (dynacast disables the ones nobody
+	 * needs), what limits each one and how much the publisher thinks it can send,
+	 * and what the subscriber's adaptive stream last asked for.
+	 */
+	private String layerDiagnostics() {
+		final String script = """
+				const done = arguments[arguments.length - 1];
+				(async () => {
+					const out = {};
+					const camera = [...window['room_0'].localParticipant.videoTrackPublications.values()][0];
+					const sender = camera.track.sender;
+					out.encodings = sender.getParameters().encodings.map(e => (e.rid || '-') + ':' + e.active);
+					out.sent = [];
+					(await sender.getStats()).forEach(s => {
+						if (s.type === 'outbound-rtp') {
+							out.sent.push((s.rid || '-') + ' limited by ' + s.qualityLimitationReason + ', target '
+								+ s.targetBitrate + ', ' + s.framesPerSecond + ' fps');
+						}
+						if (s.type === 'candidate-pair' && s.availableOutgoingBitrate !== undefined) {
+							out.availableOutgoingBitrate = s.availableOutgoingBitrate;
+						}
+					});
+					const remote = window['room_1'].remoteParticipants.get(arguments[0]);
+					const publication = remote && [...remote.videoTrackPublications.values()][0];
+					const track = publication && publication.videoTrack;
+					out.subscriber = publication ? {
+						desired: publication.isDesired, enabled: publication.isEnabled,
+						quality: publication.videoQuality, dimensions: track && track.lastDimensions,
+						visible: track && track.lastVisible,
+					} : null;
+					return JSON.stringify(out);
+				})().then(done, e => done('unavailable: ' + e));
+				""";
+		try {
+			return "Diagnostics: " + ((JavascriptExecutor) safari.getDriver()).executeAsyncScript(script, PARTICIPANT[0]);
+		} catch (Exception e) {
+			return "Diagnostics: unavailable (" + e.getMessage() + ")";
+		}
 	}
 
 	private void closeInfoDialog() throws InterruptedException {
