@@ -19,7 +19,7 @@ on:
 
 env:
   NODE_VERSION: '26'
-  CHROME_IMAGE: selenium/standalone-chrome:138.0
+  CHROME_IMAGE: selenium/standalone-chrome:158.0
 
 jobs:
   test_setup:
