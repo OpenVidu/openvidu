@@ -99,12 +99,15 @@ jobs:
         uses: OpenVidu/actions/install-safe-chain@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
       - name: Install wait-on package
         run: npm install -g wait-on
+      # SE_VIDEO_READY_ENABLED=false: the Selenium images serve their video recorder's
+      # readiness on port 9000, which on the host network takes the port of the deployment's
+      # MinIO, and no video is recorded here
       - name: Run Chrome
         run: |
           if [ "${{ matrix.mount_assets }}" = "true" ]; then
-            docker run --network=host -d -p 4444:4444 -v $(pwd)/openvidu-components-angular/e2e/assets:/e2e-assets ${{ env.CHROME_IMAGE }}
+            docker run --network=host -d -p 4444:4444 -e SE_VIDEO_READY_ENABLED=false -v $(pwd)/openvidu-components-angular/e2e/assets:/e2e-assets ${{ env.CHROME_IMAGE }}
           else
-            docker run --network=host -d -p 4444:4444 ${{ env.CHROME_IMAGE }}
+            docker run --network=host -d -p 4444:4444 -e SE_VIDEO_READY_ENABLED=false ${{ env.CHROME_IMAGE }}
           fi
       - name: Run openvidu-local-deployment
         uses: OpenVidu/actions/start-openvidu-local-deployment@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
