@@ -72,13 +72,15 @@ updates:
     commit-message:
       prefix: "openvidu-test-integration"
     ignore:
-      # ts-jest supports TypeScript ">=4.3 <7"
+      # ts-jest supports TypeScript ">=4.3 <7" (29.4.15). Remove once its peer range accepts 7
       - dependency-name: "typescript"
         update-types:
           - "version-update:semver-major"
-      # The types of the Node.js that CI runs (.github/workflows/openvidu-integration-tests.yml)
+      # The types of the Node.js that CI runs: a new major is adopted by hand, together with
+      # the node-version of .github/workflows/openvidu-integration-tests.yml
       - dependency-name: "@types/node"
-        versions: [">= 25"]
+        update-types:
+          - "version-update:semver-major"
     groups:
       jest:
         patterns:
