@@ -41,6 +41,11 @@ updates:
       - dependency-name: "@types/node"
         update-types:
           - "version-update:semver-major"
+      # TypeScript stays on 6 until the Angular toolchain supports 7 (openvidu-dashboard/AGENTS.md):
+      # @angular/compiler-cli 22 and typescript-eslint 8 accept "<6.1", and TypeScript 7 has no JS compiler API
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
     groups:
       minor-and-patch:
         update-types:
