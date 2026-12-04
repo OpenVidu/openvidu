@@ -27,7 +27,7 @@ catalog:
   '@fontsource-variable/inter': 5.3.0
   '@fontsource-variable/jetbrains-mono': 5.3.0
   '@material-symbols/svg-400': 0.49.0
-  '@playwright/test': 1.65.1
+  '@playwright/test': 1.65.2
   '@fission-ai/openspec': 2.2.0
   '@types/cookie-parser': 1.4.10
   '@types/express': 5.0.6
@@ -43,7 +43,7 @@ catalog:
   eslint-config-prettier: 10.1.9
   express: 5.3.0
   express-rate-limit: 8.7.5
-  globals: 17.14.0
+  globals: 17.15.0
   inversify: 8.3.0
   jose: 6.2.19
   jsdom: 31.0.1
