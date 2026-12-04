@@ -351,6 +351,56 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		gracefullyLeaveParticipants(chromeUser, 2);
 	}
 
+	/**
+	 * A Chrome participant that already receives a video publishes its own camera
+	 * with simulcast, and publishes it again. With a single peer connection the
+	 * client makes every offer and the server answers: the answer for the
+	 * m-section of the video it receives has to keep the header extensions of the
+	 * offer, the RID ones among them. When it left them out, Chrome left them out
+	 * of the simulcast m-section of the camera too, then refused its own offer
+	 * ("negotiates simulcast but does not negotiate the RID RTP header
+	 * extension"): livekit-client left the room and joined it again, once for
+	 * each camera published, and that rejoin is what published it
+	 */
+	@Test
+	@DisplayName("Camera published after subscribing")
+	void cameraPublishedAfterSubscribingTest() throws Exception {
+		log.info("Camera published after subscribing");
+		OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
+
+		// TestParticipant0 publishes its microphone and its camera with simulcast,
+		// TestParticipant1 only subscribes
+		this.addPublisher(user, true, true, false, false, true, true, null, null, null);
+		this.addSubscriber(user, false);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertPeerConnections(user, 0, true);
+		this.assertPeerConnections(user, 1, true);
+		this.waitUntilSubscriberDecodes(user, 1, "video/VP8");
+
+		// TestParticipant1 publishes its camera, with simulcast, and TestParticipant0
+		// receives it, with no reconnection on the way
+		this.publishCamera(user, 1, 1);
+		user.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 1);
+		this.waitUntilSubscriberDecodes(user, 0, "video/VP8");
+		Assertions.assertEquals(0, user.getEventManager().getNumEvents(1, "reconnecting-RoomEvent").get(),
+				"TestParticipant1 had to reconnect to publish its camera");
+
+		// And publishes a new one, a new simulcast m-section
+		this.unpublishCamera(user, 1, 1);
+		user.getEventManager().waitUntilEventReaches(0, "trackUnpublished", "RoomEvent", 1);
+		this.publishCamera(user, 1, 2);
+		user.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
+		this.waitUntilSubscriberDecodes(user, 0, "video/VP8");
+		this.waitUntilSubscriberDecodes(user, 1, "video/VP8");
+		for (int instance = 0; instance < 2; instance++) {
+			Assertions.assertEquals(0,
+					user.getEventManager().getNumEvents(instance, "reconnecting-RoomEvent").get(),
+					"TestParticipant" + instance + " reconnected");
+		}
+		gracefullyLeaveParticipants(user, 2);
+	}
+
 	@Test
 	@DisplayName("Signal Reliable DataChannel")
 	void signalReliableTest() throws Exception {
