@@ -3,8 +3,8 @@
   "private": true,
   "description": "The Appium server and drivers of the image openvidu/openvidu-test-e2e-android, installed with npm ci so that Dependabot keeps them up to date",
   "dependencies": {
-    "appium": "3.9.1",
-    "appium-geckodriver": "3.0.18",
-    "appium-uiautomator2-driver": "8.7.3"
+    "appium": "4.0.2",
+    "appium-geckodriver": "4.0.8",
+    "appium-uiautomator2-driver": "10.4.2"
   }
 }

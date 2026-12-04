@@ -33,8 +33,13 @@ RUN python3 /usr/local/bin/extract-chrome.py "$CHROME_SYSTEM_IMAGE" /browsers
 
 FROM ubuntu:26.04
 
-ARG API=36
-ARG CMDLINE_TOOLS=14742923
+# The API level of the platform, the build tools and the emulator's system image. Since API 36.1
+# the platform and the system image carry a minor (android-37.0), the build tools do not (37.0.0)
+ARG API=37
+# The command-line tools 22.0, the last ones whose sdkmanager is the classic Java tool: since
+# 23.0 it hands every command to the new Android CLI, which unpacks about 340 MB under
+# /root/.android, keeps a spool of usage metrics and checks for updates of itself
+ARG CMDLINE_TOOLS=15859902
 # No host audio for the emulator (QEMU's null driver): its microphone records silence, and
 # the test app mixes a tone into it instead, as the fake microphone of a browser produces
 # one. A PulseAudio sine wave as the microphone did not work reliably: whenever an app
@@ -47,7 +52,9 @@ ENV ANDROID_HOME=/opt/android-sdk \
     QEMU_AUDIO_OUT_DRV=none
 ENV PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$APPIUM_HOME/node_modules/.bin
 
-# JDK (Gradle builds of the test app, SDK tools, Appium), emulator runtime libs
+# JDK (Gradle builds of the apps, SDK tools, Appium), emulator runtime libs. JDK 17, the
+# toolchain that React Native's Gradle plugin compiles itself with (jvmToolchain(17)): with
+# only a newer JDK in the image, Gradle would download that one at every build of the app
 RUN apt-get update && apt-get install -y --no-install-recommends \
       openjdk-17-jdk-headless curl unzip ca-certificates \
       libdbus-1-3 libfontconfig1 libgl1 libnss3 libx11-6 libxcb1 libxcomposite1 \
@@ -64,9 +71,9 @@ RUN curl -fsSL -o /tmp/tools.zip https://dl.google.com/android/repository/comman
  && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest \
  && rm /tmp/tools.zip \
  && yes | sdkmanager --licenses > /dev/null \
- && sdkmanager platform-tools emulator "build-tools;${API}.0.0" "platforms;android-${API}" \
-      "system-images;android-${API};default;x86_64" \
- && echo no | avdmanager create avd -n e2e -d pixel_7 -k "system-images;android-${API};default;x86_64" \
+ && sdkmanager platform-tools emulator "build-tools;${API}.0.0" "platforms;android-${API}.0" \
+      "system-images;android-${API}.0;default;x86_64" \
+ && echo no | avdmanager create avd -n e2e -d pixel_7 -k "system-images;android-${API}.0;default;x86_64" \
  && sed -i 's/^hw.ramSize=.*/hw.ramSize=4G/' /root/.android/avd/e2e.avd/config.ini
 
 # Node.js and npm for Appium, laid out as in the official image (after the Android SDK, so
@@ -92,7 +99,13 @@ RUN cd $APPIUM_HOME && npm ci --no-audit --no-fund \
 # (above), with the chromedriver of its build from Chrome for Testing, and the newest release of
 # Firefox for Android (Mozilla publishes its APKs) unless FIREFOX names one, with geckodriver,
 # which Appium's Gecko driver runs. /opt/browsers/versions names them for the tests' logs.
-# Chromedriver links GLib
+# Chromedriver links GLib. The UiAutomator2 driver runs only the chromedrivers whose SHA-256 is
+# on the allowlist of its appium-chromedriver package or in that package's trust store (since
+# version 10), and the allowlist of the locked version need not have the build of a Canary
+# Chrome: so chromedriver is installed with that package's installDriverFromCdn, which
+# downloads it from Chrome for Testing and records it in the trust store, under $HOME as the
+# server runs. Not the server feature chromedriver_allow_any_executable, which, together with
+# the chromedriverArgs capability, would let anyone who reaches port 4723 run any program here
 ARG FIREFOX=latest
 ARG GECKODRIVER=0.37.1
 COPY --from=chrome /browsers /opt/browsers
@@ -106,12 +119,13 @@ RUN set -e \
       test -f /opt/browsers/trichrome-library.apk \
         || { echo "Chrome $chrome needs the Trichrome library, which its system image lacks"; exit 1; }; \
     else rm -f /opt/browsers/trichrome-library.apk; fi \
- && chromedriver_url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/latest-patch-versions-per-build-with-downloads.json \
-      | node -e 'const build = JSON.parse(require("fs").readFileSync(0)).builds[process.argv[1]]; const d = build && build.downloads.chromedriver.find(d => d.platform === "linux64"); if (!d) { console.error("No chromedriver for Chrome " + process.argv[1]); process.exit(1); } console.log(d.url);' "${chrome%.*}") \
- && curl -fsSL -o /tmp/chromedriver.zip "$chromedriver_url" \
- && unzip -q -j /tmp/chromedriver.zip chromedriver-linux64/chromedriver -d /opt/browsers \
- && rm /tmp/chromedriver.zip \
- && chromedriver=$(/opt/browsers/chromedriver --version) && chromedriver=$(echo "$chromedriver" | cut -d' ' -f2) \
+ && chromedriver=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/latest-patch-versions-per-build-with-downloads.json \
+      | node -e 'const build = JSON.parse(require("fs").readFileSync(0)).builds[process.argv[1]]; if (!build || !build.downloads.chromedriver.some(d => d.platform === "linux64")) { console.error("No chromedriver for Chrome " + process.argv[1]); process.exit(1); } console.log(build.version);' "${chrome%.*}") \
+ && (cd $APPIUM_HOME/node_modules/appium-uiautomator2-driver \
+      && node --input-type=module -e 'import {installDriverFromCdn} from "appium-chromedriver"; await installDriverFromCdn({browser: "chrome", version: process.argv[1], destination: "/opt/browsers/chromedriver"});' "$chromedriver") \
+ && { test -n "$(find "$HOME" -type f -name "$(sha256sum /opt/browsers/chromedriver | cut -d' ' -f1)" -print -quit)" \
+      || { echo "chromedriver $chromedriver is not in appium-chromedriver's trust store"; exit 1; }; } \
+ && test "$(/opt/browsers/chromedriver --version | cut -d' ' -f2)" = "$chromedriver" \
  && firefox=$FIREFOX \
  && if [ "$firefox" = latest ]; then firefox=$(curl -fsSL https://product-details.mozilla.org/1.0/mobile_versions.json \
       | node -p 'JSON.parse(require("fs").readFileSync(0)).version'); fi \
@@ -131,7 +145,9 @@ RUN set -e \
 # pinned, so that a new one comes in a reviewable change), with the artifacts of its release
 # builds for Android and the NDK and platform of its Gradle plugin's defaults (flutter.ndkVersion
 # and flutter.compileSdkVersion), plus the platform that some of the app's plugins compile
-# against (FLUTTER_PLUGINS_API: the jni plugins that path_provider_android uses). A package that
+# against (FLUTTER_PLUGINS_API: the jni plugins that path_provider_android uses). And the build
+# tools that the Android Gradle plugin uses for a module that names none (AGP_BUILD_TOOLS, the
+# default of AGP 9: the native app, @livekit/react-native and the Flutter app). A package that
 # an app asks for and the image lacks is downloaded by the Android Gradle plugin every time the
 # app is built, which only takes longer. /opt/flutter/versions names them for the tests' logs
 ARG RN_NDK=27.1.12297006
@@ -139,6 +155,7 @@ ARG CMAKE=3.22.1
 ARG RN_API=37
 ARG FLUTTER=3.50.1
 ARG FLUTTER_PLUGINS_API=35
+ARG AGP_BUILD_TOOLS=36.0.0
 ENV PATH=$PATH:/opt/flutter/bin
 RUN set -e \
  && apt-get update && apt-get install -y --no-install-recommends git xz-utils \
@@ -157,6 +174,7 @@ RUN set -e \
  && test -n "$flutter_ndk" && test -n "$flutter_api" \
  && sdkmanager "ndk;${RN_NDK}" "ndk;${flutter_ndk}" "cmake;${CMAKE}" "platforms;android-${RN_API}.0" \
       "build-tools;${RN_API}.0.0" "platforms;android-${flutter_api}" "platforms;android-${FLUTTER_PLUGINS_API}" \
+      "build-tools;${AGP_BUILD_TOOLS}" \
  && printf 'flutter=%s\nflutter-ndk=%s\nreact-native-ndk=%s\n' \
       "$(node -p 'require("/opt/flutter/bin/cache/flutter.version.json").frameworkVersion')" \
       "$flutter_ndk" "$RN_NDK" > /opt/flutter/versions \

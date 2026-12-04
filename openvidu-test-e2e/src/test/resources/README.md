@@ -193,7 +193,7 @@ The Appium Java client of `openvidu-test-browsers` is not in that pull request: 
 project in a multi-ecosystem group only gets updates of the dependencies its
 patterns name, so `openvidu-test-browsers` is in Dependabot's Maven entry, with
 `openvidu-test-e2e`. Its minor and patch releases come there; bump its majors by
-hand, together with Appium's.
+hand, when a major of the Appium server needs one.
 
 Before merging, run the tests on the pull request's branch with the CI workflow
 below, building the image when the pull request changes it, and push the image
@@ -201,7 +201,7 @@ below, building the image when the pull request changes it, and push the image
 the image, which are bumped by hand: its `CMDLINE_TOOLS` argument, and its `API`
 argument, which sets the platform, build tools and system image (a new API level
 also means `compileSdk` / `targetSdk` here and a new image tag, the Android
-version: `16` for API 36, in `create_image.sh` and `OpenViduTestE2e#ANDROID_IMAGE`).
+version: `17` for API 37, in `create_image.sh` and `OpenViduTestE2e#ANDROID_IMAGE`).
 The same goes for the browsers' `GECKODRIVER` argument (see "Chrome and Firefox
 for Android" below), and `FLUTTER` and the toolchain arguments of the React
 Native and Flutter apps (see "React Native and Flutter apps" below). The emulator, the platform tools, Chrome and Firefox are the
@@ -234,7 +234,11 @@ platform as well as the emulator and Appium):
    loopback is `10.0.2.2`, so `livekitUrlForAndroidEmulator()` rewrites a
    `localhost` `LIVEKIT_URL` to that address (hence `usesCleartextTraffic` in
    the manifest for `ws://`). The media goes through the emulator's NAT to the
-   candidates the server advertises.
+   candidates the server advertises. Those are private addresses, which Android 17
+   blocks for an app that targets it unless the app holds `ACCESS_LOCAL_NETWORK`:
+   the native app declares it (granted with the rest by `adb install -g`); the
+   React Native and Flutter apps target API 36, which still has it implicitly, and
+   must not declare it until they target 37.
 
 In CI they run on their own, in openvidu-pro's workflow "OpenVidu Pro E2E Android
 tests" (`.github/workflows/openvidu-pro-e2e-android-tests.yml`, dispatched by
@@ -332,10 +336,14 @@ The browsers are in the emulator image, in `/opt/browsers`, which
   newest Canary image, as it takes the newest Firefox; `CHROME_SYSTEM_IMAGE` may
   name another package, or a pattern with `*`. A whole Google APIs emulator was
   not an option: its Google apps kept the CPUs busy (see the image). Chrome runs
-  on the emulator's AOSP system of API 36 (4 KB pages) without Google Play
+  on the emulator's AOSP system of API 37 (4 KB pages) without Google Play
   services.
 - **chromedriver**, from Chrome for Testing: the newest patch release of Chrome's
-  build (`154.0.8037`), which drives any patch of it.
+  build (`154.0.8037`), which drives any patch of it. The image installs it with
+  `installDriverFromCdn` of `appium-chromedriver`, which records its checksum as
+  trusted: since version 10 the UiAutomator2 driver runs only chromedrivers on its
+  allowlist or in that trust store, and the allowlist of the locked version need
+  not have the build of a Canary Chrome.
 - **Firefox**, the x86_64 APK of the newest Firefox for Android release that
   Mozilla publishes, at the build of the image (`FIREFOX` names another), with
   **geckodriver** at `GECKODRIVER`.
@@ -345,7 +353,13 @@ How the test drives them:
 1. `OpenViduTestE2e#setupAndroidBrowser` (browsers `androidChrome` and
    `androidFirefox` of `setupBrowser`) gets the shared emulator as the app tests
    do and installs the browser once per emulator, with its permissions granted
-   (and the Trichrome library before Chrome, when the image has one).
+   (and the Trichrome library before Chrome, when the image has one). Both
+   WebDriver servers clear the browser's data when they open a session (`pm
+   clear`), which takes those grants back, and a browser that targets Android 17,
+   as Firefox for Android 161 does, asks for `ACCESS_LOCAL_NETWORK` when the page
+   joins a Room: a dialog that the browser keeps running paused behind, its video
+   at about one frame per second. So once the session is open, before the page
+   loads, the test grants it again to a browser that requests it.
 2. Chrome through Appium's UiAutomator2 driver, which runs chromedriver against
    it (`AndroidChromeUser`); Firefox through Appium's Gecko driver, which runs
    geckodriver (`AndroidFirefoxUser`). The fake devices of each browser stand for
@@ -444,7 +458,10 @@ build tools of its template (arguments `RN_NDK`, `CMAKE` and `RN_API`, which
 must match `android/build.gradle`); for Flutter, the stable release `FLUTTER`
 pins, with its artifacts for Android release builds, the NDK and platform its
 Gradle plugin defaults to, and the platform that the `jni` plugins of
-`path_provider_android` compile against (`FLUTTER_PLUGINS_API`).
+`path_provider_android` compile against (`FLUTTER_PLUGINS_API`); and for both,
+the build tools that the Android Gradle plugin 9 takes for a module that names
+none (`AGP_BUILD_TOOLS`: `@livekit/react-native`, the Flutter app, and the native
+app too).
 `/opt/flutter/versions` names them, and the build logs it. A package an app
 needs and the image lacks is downloaded by the Android Gradle plugin at every
 build, which only takes longer. Dependabot updates both apps' packages (see

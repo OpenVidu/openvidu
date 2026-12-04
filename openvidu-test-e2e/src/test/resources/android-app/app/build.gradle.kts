@@ -4,12 +4,12 @@ plugins {
 
 android {
     namespace = "io.openvidu.test.android"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "io.openvidu.test.android"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0"
         // The e2e emulator is x86_64; arm64-v8a lets the app run on real devices too.

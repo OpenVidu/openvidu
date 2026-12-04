@@ -91,7 +91,7 @@ public class OpenViduTestE2e {
 
 	// Android emulator with an Appium server (docker/openvidu-test-e2e-android), which
 	// also builds the Android apps of src/test/resources (see AndroidApp)
-	protected static String ANDROID_IMAGE = "openvidu/openvidu-test-e2e-android:16";
+	protected static String ANDROID_IMAGE = "openvidu/openvidu-test-e2e-android:17";
 	protected static final String ANDROID_APP_PACKAGE = "io.openvidu.test.android";
 
 	/**
@@ -994,10 +994,12 @@ public class OpenViduTestE2e {
 				}
 				installInAndroidEmulator(ANDROID_BROWSERS_DIR + "/chrome.apk", true);
 				user = new AndroidChromeUser("TestUser", 50, appium, ANDROID_BROWSERS_DIR + "/chromedriver");
+				grantLocalNetworkPermissionInAndroidEmulator(AndroidChromeUser.PACKAGE);
 				break;
 			case "firefox":
 				installInAndroidEmulator(ANDROID_BROWSERS_DIR + "/firefox.apk", true);
 				user = new AndroidFirefoxUser("TestUser", 50, appium);
+				grantLocalNetworkPermissionInAndroidEmulator(AndroidFirefoxUser.PACKAGE);
 				break;
 			default:
 				throw new IllegalArgumentException("No Android browser " + browser);
@@ -1057,6 +1059,24 @@ public class OpenViduTestE2e {
 		}
 		androidEmulatorApks.add(apk);
 		log.info("{} installed in the Android emulator in {} s", apk, (System.currentTimeMillis() - start) / 1000);
+	}
+
+	/**
+	 * Grants the app the local network permission of Android 17 if the app
+	 * requests it and does not hold it. The WebDriver servers of both Android
+	 * browsers clear the browser's data when they open a session (pm clear), which
+	 * takes back the permissions that its install granted, and a browser that
+	 * targets Android 17, as Firefox for Android 161 does, asks for this one when
+	 * the page joins a Room: a dialog that the browser keeps running paused behind,
+	 * its video at about one frame per second. Granted before the page opens, it is
+	 * never asked for
+	 */
+	private void grantLocalNetworkPermissionInAndroidEmulator(String packageName) throws Exception {
+		final String permission = "android.permission.ACCESS_LOCAL_NETWORK";
+		if (androidShell("dumpsys", "package", packageName).contains(permission + ": granted=false")) {
+			androidShell("pm", "grant", packageName, permission);
+			log.info("{} granted to {} in the Android emulator", permission, packageName);
+		}
 	}
 
 	/**

@@ -18,9 +18,9 @@ multi-ecosystem-groups:
   # One weekly pull request for OpenViduAndroidE2eTest (native, React Native and Flutter apps,
   # emulator image, Appium). Test it with openvidu-pro's "OpenVidu Pro E2E Android tests"
   # workflow; push the image (create_image.sh) once merged. The image's API, CMDLINE_TOOLS,
-  # GECKODRIVER, RN_NDK, CMAKE, RN_API and FLUTTER_PLUGINS_API arguments are bumped by hand
-  # (Chrome, Firefox for Android and Flutter are the latest at build time), and so are the majors
-  # of the Appium Java client (openvidu-test-browsers, in the Maven entry).
+  # GECKODRIVER, FLUTTER, RN_NDK, CMAKE, RN_API, FLUTTER_PLUGINS_API and AGP_BUILD_TOOLS
+  # arguments are bumped by hand (Chrome and Firefox for Android are the latest at build time),
+  # and so are the majors of the Appium Java client (openvidu-test-browsers, in the Maven entry).
   android-test-environment:
     schedule:
       interval: "weekly"
@@ -136,7 +136,8 @@ updates:
       prefix: "openvidu-test-e2e"
     ignore:
       # The Appium client of OpenViduAndroidE2eTest pairs with the Appium server of the
-      # Android group, whose majors are ignored too: move its major by hand with Appium
+      # Android group, and its majors change the API the tests call: move its major by hand,
+      # when a major of the server needs it
       - dependency-name: "io.appium:java-client"
         update-types:
           - "version-update:semver-major"
@@ -220,19 +221,9 @@ updates:
     directory: "/openvidu-test-e2e/docker/openvidu-test-e2e-android/appium"
     multi-ecosystem-group: "android-test-environment"
     patterns: ["*"]
-    # appium-uiautomator2-driver 9 and appium-geckodriver 4 require Appium 4, a beta on
-    # 2026-11-10, and their previous majors require Appium 3: no major moves alone. Drop the
-    # three rules once Appium 4 is stable
-    ignore:
-      - dependency-name: "appium"
-        update-types:
-          - "version-update:semver-major"
-      - dependency-name: "appium-uiautomator2-driver"
-        update-types:
-          - "version-update:semver-major"
-      - dependency-name: "appium-geckodriver"
-        update-types:
-          - "version-update:semver-major"
+    # Each major of the drivers requires one of Appium (appium-uiautomator2-driver 9 and
+    # appium-geckodriver 4 the first ones for Appium 4): if a driver's new major comes out while
+    # the Appium major it needs is still a beta, ignore its semver-major updates here until then
   # The React Native app: a React Native release (0.x) usually changes the Android files of its
   # template as well, which android/ copies, and the image's RN_NDK, CMAKE and RN_API with them:
   # apply that diff (https://react-native-community.github.io/upgrade-helper/) before merging

@@ -3,6 +3,10 @@
 
     <!-- INTERNET, ACCESS_NETWORK_STATE, CAMERA and RECORD_AUDIO come from the LiveKit SDK -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Android 17 blocks the local network of apps that target it without this runtime
+         permission (the tests install the APK with all its permissions granted): the server is
+         at 10.0.2.2, a private address, and so are its ICE candidates in a local deployment -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- Cleartext: the e2e tests connect to ws://10.0.2.2:7880 (the host's localhost) -->
     <application
