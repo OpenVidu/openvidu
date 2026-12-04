@@ -51,18 +51,26 @@ import io.openvidu.test.browsers.AndroidAppUser;
  *
  * Or the simplest app of the React Native SDK or the Flutter SDK
  * (src/test/resources/react-native-app, flutter-app), with the views "url",
- * "token", "connect", "disconnect", "send_data", "camera", "microphone" and
- * "status", whose status has the same fields as the native app's, with the
- * name of the SDK and without the counters of the app's own audio and video
- * processing ("frames", "samples", "level"...), which those SDKs do not give.
- * What the app receives comes from the WebRTC stats only, as in the browsers:
+ * "token", "connect", "disconnect", "send_data", "camera", "microphone",
+ * "large_videos", "show_videos" and "status". Both create their Room with
+ * adaptive stream and dynacast, as the native app does, and publish with their
+ * SDK's defaults (VP8 with simulcast). Their status has the same fields as the
+ * native app's, with the name of the SDK, but fewer: no counters of the app's
+ * own audio and video processing ("frames", "samples", "level"...), which those
+ * SDKs do not give, no speakers and no participant or track events, and of the
+ * Room events only ConnectionQualityChanged, Reconnecting (the start of a resume
+ * or of a full reconnection, which the native SDK reports as one event) and
+ * Reconnected. What the app receives comes from the WebRTC stats only, as in the
+ * browsers:
  *
  * <pre>
- * {"sdk":"flutter", "state":"CONNECTED", "identity":"...", "error":null,
- *  "local":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false}, ...],
- *  "remote":[{"identity":"...", "tracks":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false,
- *    "subscribed":true, "inbound":{"codec":"video/VP8", "packetsReceived":..., "framesDecoded":...,
- *    "frameWidth":..., "frameHeight":..., "decoderImplementation":"libvpx", ...}},
+ * {"sdk":"flutter", "state":"CONNECTED", "identity":"...", "error":null, "connectionQuality":"EXCELLENT",
+ *  "events":{"ConnectionQualityChanged":1, "Reconnecting":1, "Reconnected":1},
+ *  "local":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false,
+ *            "layers":[{"rid":"f", "active":true, "codec":"video/VP8", ...}, ...]}, ...],
+ *  "remote":[{"identity":"...", "connectionQuality":"EXCELLENT", "tracks":[{"sid":"TR_...", "kind":"video",
+ *    "source":"CAMERA", "muted":false, "subscribed":true, "inbound":{"codec":"video/VP8", "packetsReceived":...,
+ *    "framesDecoded":..., "frameWidth":..., "frameHeight":..., "decoderImplementation":"libvpx", ...}},
  *    {"sid":"TR_...", "kind":"audio", ..., "inbound":{"codec":"audio/opus", "packetsReceived":...,
  *    "totalSamplesDuration":..., "totalAudioEnergy":..., "audioLevel":..., ...}}]}],
  *  "data":[{"from":"...", "topic":"...", "text":"..."}]}
@@ -87,6 +95,11 @@ public class OpenViduAndroidAppUser {
 
 	public AndroidDriver getDriver() {
 		return this.appUser.getAndroidDriver();
+	}
+
+	/** The app: the native one, or the React Native or Flutter one */
+	public OpenViduTestE2e.AndroidApp app() {
+		return this.app;
 	}
 
 	/**
@@ -120,10 +133,10 @@ public class OpenViduAndroidAppUser {
 	/**
 	 * Turns a switch of the app on or off, and checks that it is. The switches:
 	 * "simulcast" and "test_tone" (the tone the app mixes into its microphone audio,
-	 * as the fake microphone of a browser produces one) apply when connecting;
-	 * "camera" and "microphone" mute and unmute the published tracks; and
-	 * "large_videos" (320x180 dp instead of 160x90 dp) and "show_videos" resize and
-	 * hide the remote videos, which adaptive stream follows.
+	 * as the fake microphone of a browser produces one) apply when connecting, in
+	 * the native app only; "camera" and "microphone" mute and unmute the published
+	 * tracks; and "large_videos" (320x180 dp instead of 160x90 dp) and "show_videos"
+	 * resize and hide the remote videos, which adaptive stream follows.
 	 */
 	public void setSwitch(String id, boolean on) {
 		WebElement view = this.view(id);
@@ -175,7 +188,7 @@ public class OpenViduAndroidAppUser {
 				lastError = e;
 			}
 			if (System.currentTimeMillis() > deadline) {
-				Assertions.fail("Android app: timeout after " + timeout.toSeconds() + " s waiting for " + description
+				Assertions.fail(this.app + " app: timeout after " + timeout.toSeconds() + " s waiting for " + description
 						+ ". Last status: " + lastStatus + (lastError == null ? "" : ". Last error: " + lastError),
 						lastError);
 			}

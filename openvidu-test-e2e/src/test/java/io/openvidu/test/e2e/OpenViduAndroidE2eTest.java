@@ -59,13 +59,15 @@ import livekit.LivekitModels.TrackSource;
  * E2E tests of a native Android app built with the official LiveKit Android SDK
  * (src/test/resources/android-app), running in an Android emulator and driven
  * through Appium, in the same Room as openvidu-testapp in Chrome and Firefox.
- * And of openvidu-testapp in Chrome and Firefox for Android, in that emulator
- * (the androidBrowser* tests): media, video codecs, data, simulcast with
- * dynacast, adaptive stream and SVC. And of the simplest apps built with the
- * LiveKit React Native SDK and the LiveKit Flutter SDK
- * (src/test/resources/react-native-app and flutter-app, see
- * androidCrossPlatformAppTest): media in both directions, mute and unmute,
- * data messages.
+ * Most of those tests run as well with the simplest apps built with the LiveKit
+ * React Native SDK and the LiveKit Flutter SDK
+ * (src/test/resources/react-native-app and flutter-app), with the same steps
+ * and checks: media in both directions, connection quality, mute and unmute,
+ * data messages, reconnection, adaptive stream, simulcast with dynacast. SVC
+ * and the SDK's events are tested with the native app only. And of
+ * openvidu-testapp in Chrome and Firefox for Android, in that emulator (the
+ * androidBrowser* tests): media, video codecs, data, simulcast with dynacast,
+ * adaptive stream and SVC.
  *
  * Kept apart from {@link OpenViduTestAppE2eTest} because they need the image
  * openvidu/openvidu-test-e2e-android (see docker/openvidu-test-e2e-android) and
@@ -83,7 +85,9 @@ import livekit.LivekitModels.TrackSource;
  * by the frames WebRTC decodes, as in the browsers (see {@link DecodedFrames}).
  * The emulator's microphone records silence: the native app mixes 440 Hz beeps
  * into it ("Test tone"), as the fake microphone of a browser produces one, and
- * the React Native and Flutter apps send that silence. The apps' README
+ * the React Native and Flutter apps send that silence: the browsers check that
+ * their audio arrives and plays, not that it is audible (see
+ * waitUntilTestappPlaysAndroidAudio). The apps' README
  * (src/test/resources/README.md) explains the rest of what they do to run in an
  * emulator.
  */
@@ -145,16 +149,18 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * and the audio of the other two, the server has the three of them with their
 	 * tracks, every participant sees the connection quality of the others, and the
 	 * browsers hear the app as an active speaker. Then the app leaves and
-	 * everybody sees it go.
+	 * everybody sees it go. The React Native and Flutter apps send the silence of
+	 * the emulator's microphone, so they are no active speaker.
 	 */
-	@Test
+	@ParameterizedTest(name = "{0} app, Chrome and Firefox: video and audio in both directions")
+	@EnumSource(AndroidApp.class)
 	@DisplayName("Android app, Chrome and Firefox: video and audio in both directions")
-	void androidAppChromeFirefoxTest() throws Exception {
-		log.info("Android app, Chrome and Firefox: video and audio in both directions");
+	void androidAppChromeFirefoxTest(AndroidApp app) throws Exception {
+		log.info("{} app, Chrome and Firefox: video and audio in both directions", app);
 		// The slow part goes first, before the Room exists (OpenVidu in evaluation
 		// mode closes Rooms after 5 minutes): building the app and booting the
 		// emulator take minutes
-		OpenViduAndroidAppUser android = setupAndroidAppUser();
+		OpenViduAndroidAppUser android = setupAndroidAppUser(app);
 		final Map<OpenViduTestappUser, String> browsers = new LinkedHashMap<>();
 		browsers.put(setupBrowserAndConnectToOpenViduTestapp("chrome"), "ChromeUser");
 		browsers.put(setupBrowserAndConnectToOpenViduTestapp("firefox"), "FirefoxUser");
@@ -183,13 +189,13 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			TrackInfo androidAudio = androidTrack(TrackSource.MICROPHONE);
 			Assertions.assertFalse(androidVideo.getMuted(), "The Android app's camera track is muted");
 			Assertions.assertFalse(androidAudio.getMuted(), "The Android app's microphone track is muted");
-			log.info("The Android app publishes {} {}x{} ({} layers) and {}", androidVideo.getMimeType(),
+			log.info("The {} app publishes {} {}x{} ({} layers) and {}", app, androidVideo.getMimeType(),
 					androidVideo.getWidth(), androidVideo.getHeight(), videoLayers(androidVideo),
 					androidAudio.getMimeType());
 
 			// Both browsers play the app's video and audio, and the app plays theirs
 			for (OpenViduTestappUser user : browsers.keySet()) {
-				waitUntilTestappPlaysAndroidApp(user, androidVideo);
+				waitUntilTestappPlaysAndroidApp(user, android, androidVideo);
 			}
 			waitUntilAndroidAppPlays(android, browsers.values());
 
@@ -208,11 +214,13 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 						quality -> "excellent".equals(quality) || "good".equals(quality), ANDROID);
 			}
 
-			// The app's test tone makes it an active speaker
-			for (OpenViduTestappUser user : browsers.keySet()) {
-				waitUntilTestapp(user, ANDROID + " to be an active speaker",
-						"return window['room_0'].activeSpeakers.map(p => p.identity).join(',');",
-						speakers -> List.of(String.valueOf(speakers).split(",")).contains(ANDROID), ANDROID);
+			// The native app's test tone makes it an active speaker
+			if (app == AndroidApp.NATIVE) {
+				for (OpenViduTestappUser user : browsers.keySet()) {
+					waitUntilTestapp(user, ANDROID + " to be an active speaker",
+							"return window['room_0'].activeSpeakers.map(p => p.identity).join(',');",
+							speakers -> List.of(String.valueOf(speakers).split(",")).contains(ANDROID), ANDROID);
+				}
 			}
 
 			// The app leaves, and the browsers and the server see it go
@@ -233,11 +241,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * tracks being muted and unmuted, and Chrome plays them again once unmuted.
 	 * Then the app and Chrome send each other a data message.
 	 */
-	@Test
+	@ParameterizedTest(name = "{0} app: mute and unmute, and data messages")
+	@EnumSource(AndroidApp.class)
 	@DisplayName("Android app: mute and unmute, and data messages")
-	void androidAppMuteAndDataTest() throws Exception {
-		log.info("Android app: mute and unmute, and data messages");
-		OpenViduAndroidAppUser android = setupAndroidAppUser();
+	void androidAppMuteAndDataTest(AndroidApp app) throws Exception {
+		log.info("{} app: mute and unmute, and data messages", app);
+		OpenViduAndroidAppUser android = setupAndroidAppUser(app);
 		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
 
 		withAndroidDiagnostics(android, () -> {
@@ -247,7 +256,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			waitUntilTestappConnected(chrome, true, 1);
 			TrackInfo androidVideo = androidTrack(TrackSource.CAMERA);
 			TrackInfo androidAudio = androidTrack(TrackSource.MICROPHONE);
-			waitUntilTestappPlaysAndroidApp(chrome, androidVideo);
+			waitUntilTestappPlaysAndroidApp(chrome, android, androidVideo);
 
 			// Camera off and on
 			android.setSwitch("camera", false);
@@ -266,10 +275,13 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			android.setSwitch("microphone", false);
 			chrome.getEventManager().waitUntilEventReaches("trackMuted", "RoomEvent", 2);
 			waitUntilServerSeesMuted(androidAudio, true);
+			android.waitUntilStatus("its microphone track to be muted",
+					status -> OpenViduAndroidAppUser.localTrack(status, "audio").get("muted").getAsBoolean(),
+					ANDROID_WAIT);
 			android.setSwitch("microphone", true);
 			chrome.getEventManager().waitUntilEventReaches("trackUnmuted", "RoomEvent", 2);
 			waitUntilServerSeesMuted(androidAudio, false);
-			waitUntilRemoteAudioIsAudible(chrome, ANDROID);
+			waitUntilTestappPlaysAndroidAudio(chrome, android);
 
 			// Data, from the app to Chrome
 			CompletableFuture<String> received = new CompletableFuture<>();
@@ -282,7 +294,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			} catch (TimeoutException e) {
 				dataReceived = null;
 			}
-			Assertions.assertEquals("Hello from Android (kind: RELIABLE)", dataReceived,
+			Assertions.assertEquals("Hello from " + app + " (kind: RELIABLE)", dataReceived,
 					"Wrong data message received by Chrome from the Android app (null: none in 15 s)");
 			chrome.getEventManager().off("dataReceived", "RoomEvent");
 
@@ -292,9 +304,8 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			android.waitUntilStatus("the data message from Chrome", status -> {
 				for (JsonElement message : status.getAsJsonArray("data")) {
 					JsonObject m = message.getAsJsonObject();
-					if ("ChromeUser".equals(m.get("from").getAsString())
-							&& "Hello from Chrome".equals(m.get("text").getAsString())
-							&& "openvidu-e2e".equals(m.get("topic").getAsString())) {
+					if ("ChromeUser".equals(stringOrNull(m, "from")) && "Hello from Chrome".equals(stringOrNull(m, "text"))
+							&& "openvidu-e2e".equals(stringOrNull(m, "topic"))) {
 						return true;
 					}
 				}
@@ -309,11 +320,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * resuming its session or joining again, as the server decides, and then
 	 * Chrome plays its video and audio again and the app plays Chrome's.
 	 */
-	@Test
+	@ParameterizedTest(name = "{0} app: reconnection after a network outage")
+	@EnumSource(AndroidApp.class)
 	@DisplayName("Android app: reconnection after a network outage")
-	void androidAppReconnectionTest() throws Exception {
-		log.info("Android app: reconnection after a network outage");
-		OpenViduAndroidAppUser android = setupAndroidAppUser();
+	void androidAppReconnectionTest(AndroidApp app) throws Exception {
+		log.info("{} app: reconnection after a network outage", app);
+		OpenViduAndroidAppUser android = setupAndroidAppUser(app);
 		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
 
 		withAndroidDiagnostics(android, () -> {
@@ -321,7 +333,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			chrome.getDriver().findElement(By.id("add-user-btn")).click();
 			connectTestappInstance(chrome, "ChromeUser");
 			waitUntilTestappConnected(chrome, true, 1);
-			waitUntilTestappPlaysAndroidApp(chrome, androidTrack(TrackSource.CAMERA));
+			waitUntilTestappPlaysAndroidApp(chrome, android, androidTrack(TrackSource.CAMERA));
 			waitUntilAndroidAppPlays(android, List.of("ChromeUser"));
 
 			// No network for a few seconds
@@ -334,13 +346,13 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 					s -> "CONNECTED".equals(OpenViduAndroidAppUser.state(s))
 							&& s.getAsJsonObject("events").has("Reconnected"),
 					Duration.ofSeconds(60));
-			log.info("The Android app reconnected. Its events: {}", status.getAsJsonObject("events"));
+			log.info("The {} app reconnected. Its events: {}", app, status.getAsJsonObject("events"));
 
 			// The media flows again both ways, through the tracks the app publishes now
 			TrackInfo androidVideo = androidTrack(TrackSource.CAMERA);
 			chrome.getWaiter().until(ExpectedConditions.presenceOfElementLocated(
 					By.cssSelector("video.remote[id*='--" + androidVideo.getSid() + "']")));
-			waitUntilTestappPlaysAndroidApp(chrome, androidVideo);
+			waitUntilTestappPlaysAndroidApp(chrome, android, androidVideo);
 			waitUntilAndroidAppPlays(android, List.of("ChromeUser"));
 			Assertions.assertEquals(List.of(ANDROID, "ChromeUser"), participantIdentities(),
 					"Wrong participants in Room " + ROOM + " after the Android app reconnected");
@@ -354,11 +366,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * nothing while the view is hidden. Chrome's encoder follows with dynacast: it
 	 * pauses the layers that the app does not receive.
 	 */
-	@Test
+	@ParameterizedTest(name = "{0} app: adaptive stream")
+	@EnumSource(AndroidApp.class)
 	@DisplayName("Android app: adaptive stream")
-	void androidAppAdaptiveStreamTest() throws Exception {
-		log.info("Android app: adaptive stream");
-		OpenViduAndroidAppUser android = setupAndroidAppUser();
+	void androidAppAdaptiveStreamTest(AndroidApp app) throws Exception {
+		log.info("{} app: adaptive stream", app);
+		OpenViduAndroidAppUser android = setupAndroidAppUser(app);
 		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
 
 		withAndroidDiagnostics(android, () -> {
@@ -395,16 +408,18 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * The Android app publishes its camera with three VP8 simulcast layers, and a
-	 * Chrome testapp without adaptive stream subscribes to it at a chosen maximum
+	 * The Android app publishes its camera with three VP8 simulcast layers (the
+	 * React Native and Flutter apps with their SDK's defaults, which are those), and
+	 * a Chrome testapp without adaptive stream subscribes to it at a chosen maximum
 	 * quality. Chrome receives the smaller or the larger layer, and the app's
 	 * encoder follows with dynacast: it sends only the layers someone receives.
 	 */
-	@Test
+	@ParameterizedTest(name = "{0} app: simulcast and dynacast")
+	@EnumSource(AndroidApp.class)
 	@DisplayName("Android app: simulcast and dynacast")
-	void androidAppSimulcastDynacastTest() throws Exception {
-		log.info("Android app: simulcast and dynacast");
-		OpenViduAndroidAppUser android = setupAndroidAppUser();
+	void androidAppSimulcastDynacastTest(AndroidApp app) throws Exception {
+		log.info("{} app: simulcast and dynacast", app);
+		OpenViduAndroidAppUser android = setupAndroidAppUser(app);
 		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
 
 		withAndroidDiagnostics(android, () -> {
@@ -415,9 +430,9 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 							&& OpenViduAndroidAppUser.localVideoLayers(status).size() == 3,
 					ANDROID_WAIT);
 			TrackInfo androidVideo = androidTrack(TrackSource.CAMERA);
-			Assertions.assertEquals("video/VP8", androidVideo.getMimeType(), "Wrong codec of the Android app");
+			Assertions.assertEquals("video/VP8", androidVideo.getMimeType(), "Wrong codec of the " + app + " app");
 			Assertions.assertEquals(3, videoLayers(androidVideo),
-					"The Android app should publish 3 simulcast layers: " + androidVideo);
+					"The " + app + " app should publish 3 simulcast layers: " + androidVideo);
 
 			this.addSubscriber(chrome, false);
 			connectTestappInstance(chrome, "ChromeUser");
@@ -685,127 +700,6 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			status = waitUntilEvents(android, "the app leaves", status, roomEvent("Disconnected"));
 			Assertions.assertEquals("DISCONNECTED", OpenViduAndroidAppUser.state(status),
 					"The Android app should be disconnected");
-		});
-	}
-
-	/**
-	 * The simplest app of the React Native SDK or of the Flutter SDK
-	 * (src/test/resources/react-native-app, flutter-app) and a Chrome testapp in a
-	 * Room: the app joins, publishing its camera and its microphone with the SDK's
-	 * defaults, the server has both participants and the app's two tracks, and
-	 * each plays the video and the audio of the other. Then the app turns its
-	 * camera and its microphone off and on again, which Chrome and the server see
-	 * as the tracks being muted and unmuted, the app and Chrome send each other a
-	 * data message, and the app leaves, which Chrome and the server see.
-	 *
-	 * The emulator's microphone records silence, and these apps mix no tone into
-	 * it, as the native app does: Chrome checks that the app's audio arrives and
-	 * plays, not that it is audible. The app hears Chrome's fake microphone.
-	 */
-	@ParameterizedTest(name = "Android {0} app")
-	@EnumSource(value = AndroidApp.class, names = { "REACT_NATIVE", "FLUTTER" })
-	@DisplayName("Android React Native and Flutter apps")
-	void androidCrossPlatformAppTest(AndroidApp app) throws Exception {
-		log.info("Android {} app: video and audio in both directions, mute and unmute, data messages", app);
-		OpenViduAndroidAppUser android = setupAndroidAppUser(app);
-		OpenViduTestappUser chrome = setupBrowserAndConnectToOpenViduTestapp("chrome");
-
-		withAndroidDiagnostics(android, () -> {
-			android.connect(livekitUrlForAndroidEmulator(), androidToken());
-			JsonObject status = android.waitUntilStatus(
-					"the Room to be connected with the camera and microphone published",
-					s -> "CONNECTED".equals(OpenViduAndroidAppUser.state(s))
-							&& OpenViduAndroidAppUser.localTrack(s, "video") != null
-							&& OpenViduAndroidAppUser.localTrack(s, "audio") != null,
-					ANDROID_WAIT);
-			log.info("The Android {} app is connected: {}", app, status);
-			chrome.getDriver().findElement(By.id("add-user-btn")).click();
-			connectTestappInstance(chrome, "ChromeUser");
-			waitUntilTestappConnected(chrome, true, 1);
-
-			// The server has both participants, and the app publishes its camera and its
-			// microphone unmuted
-			List<ParticipantInfo> participants = LK.listParticipants(ROOM).execute().body();
-			Assertions.assertNotNull(participants, "Could not list the participants of Room " + ROOM);
-			Assertions.assertEquals(List.of(ANDROID, "ChromeUser"),
-					participants.stream().map(ParticipantInfo::getIdentity).sorted().toList(),
-					"Wrong participants in Room " + ROOM);
-			Assertions.assertTrue(
-					participants.stream().allMatch(p -> p.getState() == ParticipantInfo.State.ACTIVE),
-					"Every participant should be ACTIVE: " + participants);
-			TrackInfo androidVideo = androidTrack(TrackSource.CAMERA);
-			TrackInfo androidAudio = androidTrack(TrackSource.MICROPHONE);
-			Assertions.assertFalse(androidVideo.getMuted(), "The Android app's camera track is muted");
-			Assertions.assertFalse(androidAudio.getMuted(), "The Android app's microphone track is muted");
-			log.info("The Android {} app publishes {} {}x{} ({} layers) and {}", app, androidVideo.getMimeType(),
-					androidVideo.getWidth(), androidVideo.getHeight(), videoLayers(androidVideo),
-					androidAudio.getMimeType());
-
-			// Chrome plays the app's video and audio, and the app plays Chrome's
-			waitUntilSubscriberFramesDecodedIncrease(chrome, testappVideoOf(chrome, androidVideo),
-					ANDROID_MIN_VIDEO_FPS);
-			waitUntilTestappPlaysSilentAudio(chrome, ANDROID);
-			waitUntilCrossPlatformAppPlays(android, "ChromeUser");
-
-			// Camera off and on
-			android.setSwitch("camera", false);
-			chrome.getEventManager().waitUntilEventReaches("trackMuted", "RoomEvent", 1);
-			waitUntilServerSeesMuted(androidVideo, true);
-			android.waitUntilStatus("its camera track to be muted",
-					s -> OpenViduAndroidAppUser.localTrack(s, "video").get("muted").getAsBoolean(), ANDROID_WAIT);
-			android.setSwitch("camera", true);
-			chrome.getEventManager().waitUntilEventReaches("trackUnmuted", "RoomEvent", 1);
-			waitUntilServerSeesMuted(androidVideo, false);
-			waitUntilSubscriberFramesDecodedIncrease(chrome, testappVideoOf(chrome, androidVideo),
-					ANDROID_MIN_VIDEO_FPS);
-
-			// Microphone off and on
-			android.setSwitch("microphone", false);
-			chrome.getEventManager().waitUntilEventReaches("trackMuted", "RoomEvent", 2);
-			waitUntilServerSeesMuted(androidAudio, true);
-			android.waitUntilStatus("its microphone track to be muted",
-					s -> OpenViduAndroidAppUser.localTrack(s, "audio").get("muted").getAsBoolean(), ANDROID_WAIT);
-			android.setSwitch("microphone", true);
-			chrome.getEventManager().waitUntilEventReaches("trackUnmuted", "RoomEvent", 2);
-			waitUntilServerSeesMuted(androidAudio, false);
-			waitUntilTestappPlaysSilentAudio(chrome, ANDROID);
-
-			// Data, from the app to Chrome
-			CompletableFuture<String> received = new CompletableFuture<>();
-			chrome.getEventManager().on("dataReceived", "RoomEvent",
-					event -> received.complete(event.get("eventDescription").getAsString()));
-			android.tap("send_data");
-			String dataReceived;
-			try {
-				dataReceived = received.get(15, TimeUnit.SECONDS);
-			} catch (TimeoutException e) {
-				dataReceived = null;
-			}
-			Assertions.assertEquals("Hello from " + app + " (kind: RELIABLE)", dataReceived,
-					"Wrong data message received by Chrome from the Android app (null: none in 15 s)");
-			chrome.getEventManager().off("dataReceived", "RoomEvent");
-
-			// And from Chrome to the app
-			testappRun(chrome, "return window['room_0'].localParticipant.publishData("
-					+ "new TextEncoder().encode('Hello from Chrome'), { reliable: true, topic: 'openvidu-e2e' });");
-			android.waitUntilStatus("the data message from Chrome", s -> {
-				for (JsonElement message : s.getAsJsonArray("data")) {
-					JsonObject m = message.getAsJsonObject();
-					if ("ChromeUser".equals(stringOrNull(m, "from")) && "Hello from Chrome".equals(stringOrNull(m, "text"))
-							&& "openvidu-e2e".equals(stringOrNull(m, "topic"))) {
-						return true;
-					}
-				}
-				return false;
-			}, ANDROID_WAIT);
-
-			// The app leaves, and Chrome and the server see it go
-			android.disconnect();
-			android.waitUntilStatus("the Room to be disconnected",
-					s -> "DISCONNECTED".equals(OpenViduAndroidAppUser.state(s)), ANDROID_WAIT);
-			chrome.getEventManager().waitUntilEventReaches("participantDisconnected", "RoomEvent", 1);
-			chrome.getWaiter().until(ExpectedConditions.numberOfElementsToBe(By.cssSelector("video.remote"), 0));
-			waitUntilParticipantIdentities(List.of("ChromeUser"), "after the Android app left");
 		});
 	}
 
@@ -1581,12 +1475,28 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Connects the app to {@link #ROOM} as {@link #ANDROID}, with its test tone on,
-	 * publishing its camera with the given codec (null for the SDK's default, VP8)
-	 * and its microphone, and waits until both capture
+	 * Connects the app to {@link #ROOM} as {@link #ANDROID}, publishing its camera
+	 * and its microphone. The native app with its test tone on and its camera with
+	 * the given codec (null for the SDK's default, VP8), with simulcast or not, and
+	 * waits until both capture. The React Native and Flutter apps publish with
+	 * their SDK's defaults, VP8 with simulcast, and give no counters of what they
+	 * capture: it waits until both tracks are published.
 	 */
 	private void connectAndroidApp(OpenViduAndroidAppUser android, String videoCodec, boolean simulcast)
 			throws Exception {
+		if (android.app() != AndroidApp.NATIVE) {
+			Assertions.assertTrue((videoCodec == null || "vp8".equals(videoCodec)) && simulcast,
+					"The " + android.app() + " app publishes VP8 with simulcast only");
+			android.connect(livekitUrlForAndroidEmulator(), androidToken());
+			JsonObject status = android.waitUntilStatus(
+					"the Room to be connected with the camera and microphone published",
+					s -> "CONNECTED".equals(OpenViduAndroidAppUser.state(s))
+							&& OpenViduAndroidAppUser.localTrack(s, "video") != null
+							&& OpenViduAndroidAppUser.localTrack(s, "audio") != null,
+					ANDROID_WAIT);
+			log.info("The {} app is connected: {}", android.app(), status);
+			return;
+		}
 		android.setSwitch("test_tone", true);
 		android.connect(livekitUrlForAndroidEmulator(), androidToken(), videoCodec, simulcast);
 		android.waitUntilStatus("the Room to be connected with the camera and microphone published",
@@ -1609,10 +1519,18 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * remote participants: WebRTC decodes their video at ANDROID_MIN_VIDEO_FPS or
 	 * more, and the app their audio in real time, over a window of at least
 	 * MIN_FRAMES_DECODED_WINDOW_MILLIS, and the audio is not silence. The video is
-	 * judged by the WebRTC stats, as in the browsers (see {@link DecodedFrames})
+	 * judged by the WebRTC stats, as in the browsers (see {@link DecodedFrames}).
+	 * The React Native and Flutter apps, by the WebRTC stats alone (see
+	 * waitUntilCrossPlatformAppPlays).
 	 */
 	private void waitUntilAndroidAppPlays(OpenViduAndroidAppUser android, Collection<String> identities)
 			throws InterruptedException {
+		if (android.app() != AndroidApp.NATIVE) {
+			for (String identity : identities) {
+				waitUntilCrossPlatformAppPlays(android, identity);
+			}
+			return;
+		}
 		final JsonObject first = android.waitUntilStatus(
 				"the app to subscribe to the video and audio of " + identities + " and decode them",
 				status -> identities.stream()
@@ -1682,8 +1600,8 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 		Assertions.assertTrue(OpenViduAndroidAppUser.remoteVideoInbound(last, identity, "frameWidth") > 0
 				&& OpenViduAndroidAppUser.remoteVideoInbound(last, identity, "frameHeight") > 0,
 				"The Android app decodes video frames of " + identity + " without a size: " + last);
-		log.info("The Android app plays {}: {} video frames decoded, {} s of audio with a mean square of {}: {}",
-				identity, decoded.update(last), String.format("%.1f", audio[0]), audio[1], last);
+		log.info("The {} app plays {}: {} video frames decoded, {} s of audio with a mean square of {}: {}",
+				android.app(), identity, decoded.update(last), String.format("%.1f", audio[0]), audio[1], last);
 	}
 
 	private static double audioInboundDelta(JsonObject status, JsonObject first, String identity, String field) {
@@ -1754,9 +1672,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 					return windowMillis[0] >= MIN_FRAMES_DECODED_WINDOW_MILLIS
 							&& decoded.update(status) * 1000 >= ANDROID_MIN_VIDEO_FPS * windowMillis[0];
 				}, ANDROID_WAIT);
-		log.info("The Android app decodes the video of {} at {} fps", identity,
+		log.info("The {} app decodes the video of {} at {} fps", android.app(), identity,
 				String.format("%.1f", decoded.update(last) * 1000d / windowMillis[0]));
-		warnIfFramesNotDelivered(first, last, identity);
+		// Only the native app counts the frames that reach it
+		if (android.app() == AndroidApp.NATIVE) {
+			warnIfFramesNotDelivered(first, last, identity);
+		}
 	}
 
 	/**
@@ -1769,7 +1690,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 		JsonObject status = android.waitUntilStatus(
 				"the app to receive the video of " + identity + " " + height + " pixels high",
 				s -> OpenViduAndroidAppUser.remoteVideoInbound(s, identity, "frameHeight") == height, ANDROID_WAIT);
-		log.info("The Android app receives the video of {}: {}", identity,
+		log.info("The {} app receives the video of {}: {}", android.app(), identity,
 				OpenViduAndroidAppUser.remoteTrack(status, identity, "video"));
 	}
 
@@ -1855,7 +1776,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 		JsonObject status = android.waitUntilStatus(
 				"its encoder to send only the simulcast layers " + rids + " (dynacast)",
 				s -> activeLayers(s).equals(rids), ANDROID_WAIT);
-		log.info("The Android app sends the simulcast layers {}: {}", rids,
+		log.info("The {} app sends the simulcast layers {}: {}", android.app(), rids,
 				OpenViduAndroidAppUser.localVideoLayers(status));
 	}
 
@@ -2117,12 +2038,26 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Waits until the testapp plays the app's video (at ANDROID_MIN_VIDEO_FPS or
-	 * more) and its audio (audible)
+	 * more) and its audio (see waitUntilTestappPlaysAndroidAudio)
 	 */
-	private void waitUntilTestappPlaysAndroidApp(OpenViduTestappUser user, TrackInfo androidVideo)
-			throws InterruptedException {
+	private void waitUntilTestappPlaysAndroidApp(OpenViduTestappUser user, OpenViduAndroidAppUser android,
+			TrackInfo androidVideo) throws InterruptedException {
 		waitUntilSubscriberFramesDecodedIncrease(user, testappVideoOf(user, androidVideo), ANDROID_MIN_VIDEO_FPS);
-		waitUntilRemoteAudioIsAudible(user, ANDROID);
+		waitUntilTestappPlaysAndroidAudio(user, android);
+	}
+
+	/**
+	 * Waits until the testapp plays the app's audio: audible, the native app's test
+	 * tone; arriving and playing out, the silence of the emulator's microphone that
+	 * the React Native and Flutter apps send
+	 */
+	private void waitUntilTestappPlaysAndroidAudio(OpenViduTestappUser user, OpenViduAndroidAppUser android)
+			throws InterruptedException {
+		if (android.app() == AndroidApp.NATIVE) {
+			waitUntilRemoteAudioIsAudible(user, ANDROID);
+		} else {
+			waitUntilTestappPlaysSilentAudio(user, ANDROID);
+		}
 	}
 
 	/**

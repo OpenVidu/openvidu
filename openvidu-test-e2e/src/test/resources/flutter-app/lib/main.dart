@@ -2,13 +2,17 @@
 /// microphone, and shows every remote video. The e2e test (OpenViduAndroidE2eTest)
 /// drives it through Appium by the semantics identifier of its widgets, which
 /// Android exposes as their resource-id, and reads, as JSON in the "status"
-/// widget, its state, its tracks, those of each remote participant with what
-/// WebRTC receives and decodes of each, and the data messages it received:
+/// widget, its state, its connection quality, the events it counts, its tracks
+/// with what its encoder sends of the camera, those of each remote participant
+/// with what WebRTC receives and decodes of each, and the data messages it
+/// received:
 ///
-/// {"sdk":"flutter", "state":"CONNECTED", "identity":"...", "error":null,
-///  "local":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false}, ...],
-///  "remote":[{"identity":"...", "tracks":[{"sid":"TR_...", "kind":"video", "source":"CAMERA",
-///    "muted":false, "subscribed":true, "inbound":{"packetsReceived":..., "framesDecoded":...,
+/// {"sdk":"flutter", "state":"CONNECTED", "identity":"...", "error":null, "connectionQuality":"EXCELLENT",
+///  "events":{"ConnectionQualityChanged":1, "Reconnecting":1, "Reconnected":1},
+///  "local":[{"sid":"TR_...", "kind":"video", "source":"CAMERA", "muted":false,
+///    "layers":[{"rid":"f", "active":true, "codec":"video/VP8", "width":1280, ...}, ...]}, ...],
+///  "remote":[{"identity":"...", "connectionQuality":"EXCELLENT", "tracks":[{"sid":"TR_...", "kind":"video",
+///    "source":"CAMERA", "muted":false, "subscribed":true, "inbound":{"packetsReceived":..., "framesDecoded":...,
 ///    "frameWidth":..., "frameHeight":..., "codec":"video/VP8", ...}}, ...]}],
 ///  "data":[{"from":"...", "topic":"...", "text":"..."}]}
 library;
@@ -36,6 +40,10 @@ Future<void> main() async {
   // video codecs, as the native app decodes in software on the emulator, whose
   // "hardware" codecs (c2.goldfish.*) hand every frame to the host and fall behind
   await rtc.WebRTC.initialize(options: {'forceSWCodec': true});
+  // The SDK's log in logcat (tag "flutter"), which the test prints when it fails,
+  // at the level the native app logs its SDK
+  setLoggingLevel(LoggerLevel.kINFO);
+  logger.onRecord.listen((record) => debugPrint('livekit ${record.level.name}: ${record.message}'));
   runApp(const MaterialApp(home: E2eApp()));
 }
 
@@ -47,15 +55,22 @@ class E2eApp extends StatefulWidget {
 }
 
 class _E2eAppState extends State<E2eApp> {
-  final room = Room();
+  // As LiveKit recommends for apps, and as the native app does: receive each video
+  // at the size of its view (in physical pixels, the SDK's default), and publish
+  // only the camera layers someone receives
+  final room = Room(roomOptions: const RoomOptions(adaptiveStream: true, dynacast: true));
   late final EventsListener<RoomEvent> listener;
   final url = TextEditingController();
   final token = TextEditingController();
   bool camera = true;
   bool microphone = true;
+  bool largeVideos = false;
+  bool showVideos = true;
   String? error;
   final List<Map<String, Object?>> data = [];
+  final Map<String, int> events = {};
   final Map<String, Map<String, Object?>?> inbound = {};
+  final Map<String, List<Map<String, Object?>>> outbound = {};
   String status = '';
   late final Timer statusTimer;
   late final Timer statsTimer;
@@ -69,6 +84,19 @@ class _E2eAppState extends State<E2eApp> {
       final from = event.participant?.identity ?? event.participantIdentity;
       data.add({'from': from.isEmpty ? null : from, 'topic': event.topic, 'text': utf8.decode(event.data)});
     });
+    // The events the test waits for, by the name the native app gives them: an
+    // outage makes the SDK schedule a reconnection (RoomAttemptReconnectEvent, once
+    // per attempt), which is a resume (RoomResumingEvent) or a full reconnection
+    // (RoomReconnectingEvent), both a ReconnectingEvent, and both end in
+    // RoomReconnectedEvent. Without network the SDK waits for it to come back before
+    // it resumes or reconnects, so only RoomAttemptReconnectEvent tells the outage
+    // was noticed while it lasts; meanwhile the Room's state, which is that of its
+    // signal connection, is DISCONNECTED
+    listener
+      ..on<ParticipantConnectionQualityUpdatedEvent>((_) => count('ConnectionQualityChanged'))
+      ..on<RoomAttemptReconnectEvent>((_) => count('Reconnecting'))
+      ..on<ReconnectingEvent>((_) => count('Reconnecting'))
+      ..on<RoomReconnectedEvent>((_) => count('Reconnected'));
     statusTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
       setState(() => status = jsonEncode(statusJson()));
     });
@@ -85,6 +113,8 @@ class _E2eAppState extends State<E2eApp> {
     token.dispose();
     super.dispose();
   }
+
+  void count(String event) => events[event] = (events[event] ?? 0) + 1;
 
   static String sourceName(TrackSource source) => switch (source) {
         TrackSource.camera => 'CAMERA',
@@ -108,10 +138,20 @@ class _E2eAppState extends State<E2eApp> {
       'state': room.connectionState.name.toUpperCase(),
       'identity': (local == null || local.identity.isEmpty) ? null : local.identity,
       'error': error,
-      'local': local == null ? [] : local.trackPublications.values.map(trackJson).toList(),
+      'connectionQuality': (local?.connectionQuality ?? ConnectionQuality.unknown).name.toUpperCase(),
+      'events': events,
+      'local': local == null
+          ? []
+          : local.trackPublications.values
+              .map((publication) => {
+                    ...trackJson(publication),
+                    if (publication.kind == TrackType.VIDEO) 'layers': outbound[publication.sid] ?? [],
+                  })
+              .toList(),
       'remote': room.remoteParticipants.values
           .map((participant) => {
                 'identity': participant.identity,
+                'connectionQuality': participant.connectionQuality.name.toUpperCase(),
                 'tracks': participant.trackPublications.values
                     .map((publication) => {
                           ...trackJson(publication),
@@ -125,13 +165,21 @@ class _E2eAppState extends State<E2eApp> {
     };
   }
 
-  // What WebRTC receives and decodes of each remote track
+  // What WebRTC sends of the local camera, and receives and decodes of each
+  // remote track
   Future<void> collectStats() async {
     if (collecting) {
       return;
     }
     collecting = true;
     try {
+      final cameras = room.localParticipant?.videoTrackPublications ?? <LocalTrackPublication<LocalVideoTrack>>[];
+      for (final publication in cameras) {
+        final track = publication.track;
+        if (track != null) {
+          outbound[publication.sid] = await outboundLayers(track);
+        }
+      }
       for (final participant in room.remoteParticipants.values) {
         for (final publication in participant.trackPublications.values) {
           final track = publication.track;
@@ -145,6 +193,39 @@ class _E2eAppState extends State<E2eApp> {
     } finally {
       collecting = false;
     }
+  }
+
+  // What the encoder sends of the local video track (its outbound-rtp), as the
+  // "layers" of the track in the status: one per simulcast layer, sorted by rid
+  // ("f", "h", "q"), with the names the native app gives them
+  static Future<List<Map<String, Object?>>> outboundLayers(LocalVideoTrack track) async {
+    final sender = track.sender;
+    if (sender == null) {
+      return [];
+    }
+    final reports = await sender.getStats();
+    final codecs = <String, Object?>{
+      for (final report in reports)
+        if (report.type == 'codec') report.id: report.values['mimeType'],
+    };
+    final layers = [
+      for (final report in reports)
+        if (report.type == 'outbound-rtp' && report.values['kind'] == 'video')
+          {
+            'rid': report.values['rid'],
+            'active': report.values['active'],
+            'codec': codecs[report.values['codecId']],
+            'scalabilityMode': report.values['scalabilityMode'],
+            'encoder': report.values['encoderImplementation'],
+            'width': report.values['frameWidth'],
+            'height': report.values['frameHeight'],
+            'framesEncoded': report.values['framesEncoded'],
+            'fps': report.values['framesPerSecond'],
+            'limitation': report.values['qualityLimitationReason'],
+          },
+    ];
+    layers.sort((a, b) => '${a['rid'] ?? ''}'.compareTo('${b['rid'] ?? ''}'));
+    return layers;
   }
 
   static Future<Map<String, Object?>?> inboundStats(Track track) async {
@@ -219,11 +300,24 @@ class _E2eAppState extends State<E2eApp> {
   @override
   Widget build(BuildContext context) {
     // The local camera and every remote video subscribed to
-    final videos = <VideoTrack>[
-      for (final participant in <Participant>[?room.localParticipant, ...room.remoteParticipants.values])
-        for (final publication in participant.videoTrackPublications)
-          if (publication.track != null && !publication.muted) publication.track as VideoTrack,
-    ];
+    List<VideoTrack> videosOf(Iterable<Participant> participants) => [
+          for (final participant in participants)
+            for (final publication in participant.videoTrackPublications)
+              if (publication.track != null && !publication.muted) publication.track as VideoTrack,
+        ];
+    final localVideos = videosOf([?room.localParticipant]);
+    final remoteVideos = videosOf(room.remoteParticipants.values);
+    // The remote videos are 16:9, 90 or 180 dp high, as in the native app: of a
+    // 1080p simulcast video, adaptive stream receives the 360p layer in the small
+    // view and the 1080p one in the large view
+    Widget videoView(VideoTrack video, double width, double height) => Container(
+          key: ValueKey(video.sid),
+          width: width,
+          height: height,
+          margin: const EdgeInsets.all(2),
+          color: Colors.black,
+          child: VideoTrackRenderer(video),
+        );
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
@@ -254,17 +348,25 @@ class _E2eAppState extends State<E2eApp> {
                       Switch(value: microphone, onChanged: (enabled) => setEnabled('microphone', enabled))),
                 ],
               ),
+              // The size of the remote videos, and whether they are on screen at all, which
+              // adaptive stream follows: a removed view stops receiving its video
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  const Text('Large videos'),
+                  identified('large_videos',
+                      Switch(value: largeVideos, onChanged: (large) => setState(() => largeVideos = large))),
+                  const Text('Show videos'),
+                  identified('show_videos',
+                      Switch(value: showVideos, onChanged: (show) => setState(() => showVideos = show))),
+                ],
+              ),
               Wrap(
                 children: [
-                  for (final video in videos)
-                    Container(
-                      key: ValueKey(video.sid),
-                      width: 160,
-                      height: 120,
-                      margin: const EdgeInsets.all(2),
-                      color: Colors.black,
-                      child: VideoTrackRenderer(video),
-                    ),
+                  for (final video in localVideos) videoView(video, 160, 120),
+                  if (showVideos)
+                    for (final video in remoteVideos)
+                      largeVideos ? videoView(video, 320, 180) : videoView(video, 160, 90),
                 ],
               ),
               Expanded(child: identified('status', Text(status, style: const TextStyle(fontSize: 8)))),

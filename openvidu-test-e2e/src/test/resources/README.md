@@ -390,12 +390,15 @@ How the test drives them:
 `react-native-app/` and `flutter-app/` are the simplest apps of the other two
 LiveKit SDKs for Android: React Native (`@livekit/react-native`, which runs
 `livekit-client` on `@livekit/react-native-webrtc`) and Flutter
-(`livekit_client`). `androidCrossPlatformAppTest` runs each of them with the
-testapp in desktop Chrome, for the basics: the app joins and publishes its camera
-and microphone, the server has both participants and the app's two tracks, each
-side plays the other's video and audio, the app mutes and unmutes its camera and
-its microphone (seen by Chrome and the server), both send each other a data
-message, and the app leaves.
+(`livekit_client`). Five tests of the native app run with each of them as well,
+the same test with the same steps and checks (`@EnumSource(AndroidApp.class)`):
+the app with Chrome and Firefox (each plays the others' video and audio, the
+server has the three participants and the app's tracks, everybody sees the
+connection quality of the others, and the app leaves), mute and unmute and data
+messages, reconnection after a network outage, adaptive stream, and simulcast
+with dynacast. What they cannot do is left out for them: being an active speaker
+(they send silence, see below). SVC and the SDK events are tested with the
+native app only.
 
 Both have a single screen with the same controls, which `OpenViduAndroidAppUser`
 finds by resource-id: the `testID` of a React Native view and the
@@ -403,20 +406,38 @@ finds by resource-id: the `testID` of a React Native view and the
 as they are, without the app's package. The text fields `url` and `token`; the
 buttons `connect`, `disconnect` and `send_data` (a reliable message, "Hello from
 React Native" or "Hello from Flutter", on topic `openvidu-e2e`); the switches
-`camera` and `microphone` (mute and unmute); and `status`, the JSON the test
-reads, written twice a second. Flutter gives that text as the node's content
-description, wraps each button in the node of its identifier, so the test taps
-the button inside, and takes the text Appium sets only into a focused field
-(into any other the node shows it, but the app's controller stays empty), so the
-test taps each field before typing. The status has what of the native app's these SDKs can
-give: the Room state, the identity, the local tracks, every remote participant
-with its tracks and the inbound-rtp WebRTC stats of each (codec, packets, frames
-decoded, frame size, decoder; samples played, audio energy and level), and the
-data messages received. Neither SDK hands an app the frames or samples of a
-track, so what the app receives is judged by the WebRTC stats alone, as in the
-browsers. They join with the SDK's defaults (no adaptive stream nor dynacast,
-VP8 with simulcast) and publish with `setCameraEnabled` and
-`setMicrophoneEnabled` once connected.
+`camera` and `microphone` (mute and unmute), `large_videos` (the remote videos
+320x180 dp instead of 160x90 dp, as in the native app) and `show_videos` (off
+removes the remote videos, which stops them with adaptive stream); and `status`,
+the JSON the test reads, written twice a second. Flutter gives that text as the
+node's content description, wraps each button in the node of its identifier, so
+the test taps the button inside, and takes the text Appium sets only into a
+focused field (into any other the node shows it, but the app's controller stays
+empty), so the test taps each field before typing. The status has what of the
+native app's these SDKs can give: the Room state, the identity, the connection
+quality of the app and of every remote participant, the counts of three Room
+events with the native SDK's names (`ConnectionQualityChanged`, `Reconnecting`
+for the start of a resume or of a full reconnection, which `livekit-client`
+reports as `SignalReconnecting` or `Reconnecting`, and Flutter as a
+`RoomAttemptReconnectEvent` when it schedules each attempt and a
+`ReconnectingEvent` when it starts one, and `Reconnected`), the local tracks
+with the outbound-rtp WebRTC stats of the camera per simulcast layer (`rid`,
+`active`, codec, size, frames encoded...), every remote participant with its
+tracks and the inbound-rtp WebRTC stats of each (codec, packets, frames decoded,
+frame size, decoder; samples played, audio energy and level), and the data
+messages received. Without network the Flutter SDK waits for it to come back
+before it starts an attempt, and meanwhile its Room's state, which is that of
+its signal connection, is `DISCONNECTED`: only `RoomAttemptReconnectEvent` tells
+that it noticed the outage. The Flutter app writes the SDK's log at INFO to
+logcat (tag `flutter`), as the native app does, which a failed test prints.
+Neither SDK hands an app the frames or samples of a track, so what the app
+receives is judged by the WebRTC stats alone, as in the browsers. They create
+their Room as the native app does, with adaptive stream and dynacast, publish
+with the SDK's defaults (VP8 with simulcast) through `setCameraEnabled` and
+`setMicrophoneEnabled` once connected, and ask adaptive stream for the size of
+their views in physical pixels, as the native SDK does (`livekit-client` with
+`pixelDensity: 'screen'`, since its default counts 2 pixels per dp; Flutter by
+default), so that the same views receive the same layers in the three apps.
 
 Things they do, or do not do, because they run in an emulator:
 
@@ -428,11 +449,12 @@ Things they do, or do not do, because they run in an emulator:
   `main()` before the LiveKit SDK initializes WebRTC, since the first
   initialization wins.
 - **No test tone**: the emulator's microphone records silence, and neither SDK
-  gives an app the microphone's samples to mix a tone into. So Chrome checks that
-  the app's audio arrives (packets, one per second or more: with DTX, LiveKit's
-  default, Opus sends one every 400 ms of silence) and plays out, not that it is
-  audible. The app hears Chrome's fake microphone as audible sound (the mean
-  square of its audio level, as in the browsers).
+  gives an app the microphone's samples to mix a tone into. So the browsers check
+  that the app's audio arrives (packets, one per second or more: with DTX,
+  LiveKit's default, Opus sends one every 400 ms of silence) and plays out, not
+  that it is audible, and the app is never an active speaker. The app hears the
+  browsers' fake microphones as audible sound (the mean square of its audio
+  level, as in the browsers).
 - **Edge to edge** (`targetSdk` 36 enforces it): the React Native screen is padded
   with the status bar's height, the Flutter one is in a `SafeArea`.
 
