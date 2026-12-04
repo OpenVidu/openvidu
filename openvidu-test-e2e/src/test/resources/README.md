@@ -249,8 +249,16 @@ and it pulls the image while the job builds, or builds it from the checkout of
 `ref-openvidu` with `build-android-image` (tagged `:test` and passed to the tests
 as `-DANDROID_IMAGE`).
 
+When the class ends, `AndroidResults` (a JUnit extension of the class) writes
+`target/android-results.md`, which the workflow's "View result" step adds to the
+job summary, and logs it: a table with the emulator's Android version and, for each
+Android platform, the version tested (the LiveKit SDK of each app, the Chrome and
+Firefox of the image) and the result of its tests. A test counts for the platforms
+it opens (`setupAndroidApp`, `setupAndroidBrowser`), which every Android test does
+before anything else.
+
 To build it on a developer machine, run `./gradlew assembleDebug` with a JDK 17
-or newer and `ANDROID_HOME` pointing to an Android SDK with platform 36, or
+or newer and `ANDROID_HOME` pointing to an Android SDK with platform 37, or
 open the directory in Android Studio.
 
 ## Chrome and Firefox for Android

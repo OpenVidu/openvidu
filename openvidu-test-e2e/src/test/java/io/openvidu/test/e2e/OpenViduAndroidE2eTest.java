@@ -90,6 +90,7 @@ import livekit.LivekitModels.TrackSource;
 @Tag("e2e")
 @DisplayName("E2E tests for the Android app")
 @ExtendWith(SpringExtension.class)
+@ExtendWith(AndroidResults.class)
 public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	private static final String ROOM = "TestRoom"; // The testapp's default Room

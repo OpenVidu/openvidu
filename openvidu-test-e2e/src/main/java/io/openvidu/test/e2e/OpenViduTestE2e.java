@@ -939,6 +939,7 @@ public class OpenViduTestE2e {
 	 * the server advertises.
 	 */
 	protected AndroidAppUser setupAndroidApp(AndroidApp app) throws Exception {
+		AndroidResults.appOpened(app);
 		Assumptions.assumeTrue(isAndroidEmulatorSupported(),
 				"The Android emulator needs KVM, and /dev/kvm is missing on this host");
 		prepareAndroidApp(app);
@@ -975,6 +976,7 @@ public class OpenViduTestE2e {
 	 * localhost is over plain http, and lets it open a ws:// connection.
 	 */
 	protected BrowserUser setupAndroidBrowser(String browser) throws Exception {
+		AndroidResults.browserOpened(browser);
 		Assumptions.assumeTrue(isAndroidEmulatorSupported(),
 				"The Android emulator needs KVM, and /dev/kvm is missing on this host");
 		DockerImages.await(ANDROID_IMAGE);
@@ -1005,6 +1007,7 @@ public class OpenViduTestE2e {
 				throw new IllegalArgumentException("No Android browser " + browser);
 		}
 		ExecResult versions = androidEmulator.execInContainer("cat", ANDROID_BROWSERS_DIR + "/versions");
+		AndroidResults.browserVersions(versions.getStdout());
 		log.info("Android {} open in the emulator. Browsers of the image: {}", browser,
 				versions.getStdout().strip().replace('\n', ' '));
 		androidEmulatorReusable = true;
@@ -1116,6 +1119,9 @@ public class OpenViduTestE2e {
 		long start = System.currentTimeMillis();
 		emulator.start();
 		log.info("Android emulator ready in {} s", (System.currentTimeMillis() - start) / 1000);
+		AndroidResults.androidVersion(
+				emulator.execInContainer("adb", "shell", "getprop", "ro.build.version.release").getStdout(),
+				emulator.execInContainer("adb", "shell", "getprop", "ro.build.version.sdk").getStdout());
 		// A logcat buffer that keeps a whole test for androidDiagnostics(): Appium's logs
 		// of the status the tests poll fill the default 256 KB in about two minutes
 		ExecResult logcatSize = emulator.execInContainer("adb", "logcat", "-G", "16M");
