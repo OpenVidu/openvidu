@@ -158,6 +158,37 @@ the app sends and receives to keep playing at 1 frame per second or more
 (`ANDROID_MIN_VIDEO_FPS`), not at the browsers' rate: they check that video and
 audio flow and play in both directions, not their quality.
 
+The emulator's network is slower than the host's, and a publisher in the
+emulator (any of the apps, Chrome or Firefox for Android) sends a simulcast
+layer or an upper SVC layer only while its estimate of its bandwidth allows it.
+That estimate now and then stays under what the layer needs for tens of seconds
+(Firefox for Android's fell from 3.2 Mbps to 1.2-1.9 Mbps when the top layer of
+a 1080p camera came back, which needs 1.8 Mbps with the two layers below it),
+and then there is no layer for the server to forward. So every check that a
+subscriber receives such a layer (`waitUntilSubscriberReceivesLayerIfSent`)
+reads what the publisher encodes as well, every second or two: the check passes
+as soon as the subscriber receives the layer; it fails when the publisher has
+been sending the layer for the last 10 seconds, or the layer is paused (dynacast,
+which must send every layer a subscriber receives), and the subscriber does not
+get it within 30 seconds (the server switches a subscriber to a layer within
+seconds); and when the publisher never sends it, or not steadily, the check is
+not made on that machine: the test logs a warning with "NOT CHECKED" and goes
+on, and the results table lists it. The `active` flags of the publisher's
+encodings, which the dynacast checks read, say what the encoder is asked to
+send, not what it sends.
+
+An app that crashes in native code while it connects (`connectAndroidApp`) is
+opened again and connects again, once. The native app crashed that way in a CI
+run, inside the WebRTC of the LiveKit Android SDK 2.31.0, right after its
+microphone started: a libc++ hardening abort (`span<T>::operator[](index):
+index out of range`) on WebRTC's capture path (`AudioRecordJni`,
+`AudioDeviceBuffer`, `AudioTransportImpl`, the resampling of an empty frame),
+before anything the test checks. The test logs the crash dump, which Android
+keeps in the logcat's crash buffer, and the results table lists the crash; a
+second crash, or any other failure, still fails the test. When a test fails, its
+diagnostics print that crash buffer in full, before the last lines of the main
+logcat.
+
 The tests judge the video the app receives by the frames WebRTC decodes (its
 inbound-rtp stats, as for the browsers), not by the frames that reach the app's
 own `VideoSink`, which the status shows as well. With adaptive stream, the SDK
@@ -253,9 +284,12 @@ When the class ends, `AndroidResults` (a JUnit extension of the class) writes
 `target/android-results.md`, which the workflow's "View result" step adds to the
 job summary, and logs it: a table with the emulator's Android version and, for each
 Android platform, the version tested (the LiveKit SDK of each app, the Chrome and
-Firefox of the image) and the result of its tests. A test counts for the platforms
-it opens (`setupAndroidApp`, `setupAndroidBrowser`), which every Android test does
-before anything else.
+Firefox of the image) and the result of its tests, followed by the failed tests, the
+checks not made on the machine (see "NOT CHECKED" above) and the app crashes that a
+test recovered from (see above). The workflow also shows each of the last two as a
+warning on the run's page. A test counts for the
+platforms it opens (`setupAndroidApp`, `setupAndroidBrowser`), which every Android
+test does before anything else.
 
 To build it on a developer machine, run `./gradlew assembleDebug` with a JDK 17
 or newer and `ANDROID_HOME` pointing to an Android SDK with platform 37, or
@@ -291,11 +325,15 @@ Chrome only):
   until it arrives, and data track frames every half second, since a frame sent
   before the other side has subscribed is lost.
 - `androidBrowserSimulcastDynacastTest`: the browser publishes its camera with
-  three VP8 simulcast layers (1080p capture); desktop Chrome, without adaptive
-  stream, asks for LOW, MEDIUM and HIGH and gets the matching layer (320, 640
-  and 1920 pixels wide), and the browser's encoder follows with dynacast: the
-  encodings of its sender that stay active are `q`, then `h` and `q`, then all
-  three.
+  three VP8 simulcast layers, captured at 720p (set through the testapp's options
+  dialog from JavaScript, since the dialog does not fit the phone's screen):
+  desktop Chrome, without adaptive stream, asks for LOW, MEDIUM and HIGH and gets
+  the matching layer (320, 640 and 1280 pixels wide), and the browser's encoder
+  follows with dynacast: the encodings of its sender that stay active are `q`,
+  then `h` and `q`, then all three. 720p rather than the testapp's 1080p because
+  the top layer of a 1080p camera needs an estimate of 1.8 Mbps from Firefox for
+  Android, which the emulator's network now and then denied it (see "NOT
+  CHECKED" above); that of a 720p camera needs about 1.2 Mbps.
 - `androidBrowserAdaptiveStreamTest`: the browser receives desktop Chrome's 1080p
   simulcast camera with adaptive stream: the lowest layer in the testapp's
   120-pixel video element, the top one in an element 960 pixels wide, nothing

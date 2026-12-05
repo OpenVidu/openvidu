@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterAll;
@@ -40,6 +42,7 @@ import org.openqa.selenium.remote.RemoteWebDriver;
 import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -116,6 +119,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final long ANDROID_MIN_AUDIO_PACKETS_PER_SECOND = 1;
 
 	private static final Duration ANDROID_WAIT = Duration.ofSeconds(30);
+
+	// How long a publisher in the emulator must have been sending a layer without
+	// a subscriber receiving it for the test to fail (see
+	// waitUntilSubscriberReceivesLayerIfSent): the server switches a subscriber to
+	// a layer within seconds of its arrival (3.6 s at most in CI)
+	private static final Duration ANDROID_LAYER_STEADY = Duration.ofSeconds(10);
 
 	// Where a failed test with an Android browser leaves a screenshot of the page
 	private static final Path ANDROID_SCREENSHOTS_DIR = Path.of("target", "android-screenshots").toAbsolutePath();
@@ -447,14 +456,18 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			final int lowWidth = waitUntilSubscriberFrameWidthSettles(chrome, video);
 
 			// MEDIUM: the two lower layers
+			final String who = "the " + app + " app";
 			this.selectSubscriberVideoQuality(chrome, instance, "MEDIUM");
 			waitUntilAndroidAppSendsLayers(android, List.of("h", "q"));
-			waitUntilSubscriberFrameWidthAtLeast(chrome, video, (int) (1.5 * lowWidth));
+			waitUntilSubscriberReceivesLayerIfSent(chrome, video, (int) (1.5 * lowWidth), "h", who,
+					androidAppLayer(android, "h"));
 
-			// HIGH: every layer, and Chrome receives the top one, at least twice as wide
+			// HIGH: every layer, and Chrome receives the top one: the camera captures 720p,
+			// four times as wide as the lowest layer and twice as wide as the middle one
 			this.selectSubscriberVideoQuality(chrome, instance, "HIGH");
 			waitUntilAndroidAppSendsLayers(android, List.of("f", "h", "q"));
-			waitUntilSubscriberFrameWidthAtLeast(chrome, video, 2 * lowWidth);
+			waitUntilSubscriberReceivesLayerIfSent(chrome, video, 3 * lowWidth, "f", who,
+					androidAppLayer(android, "f"));
 			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
 		});
 	}
@@ -501,7 +514,8 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			this.selectSubscriberVideoQuality(chrome, instance, "LOW");
 			final int lowWidth = waitUntilSubscriberFrameWidthSettles(chrome, video);
 			this.selectSubscriberVideoQuality(chrome, instance, "HIGH");
-			waitUntilSubscriberFrameWidthAtLeast(chrome, video, 2 * lowWidth);
+			waitUntilSubscriberReceivesLayerIfSent(chrome, video, 2 * lowWidth, "upper spatial", "the Android app",
+					androidAppLayer(android, null));
 			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
 
 			// The app decodes Chrome's SVC video
@@ -855,11 +869,16 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Chrome or Firefox for Android publishes its camera with openvidu-testapp's
-	 * defaults (VP8 with three simulcast layers and dynacast), and a Chrome
-	 * testapp without adaptive stream subscribes to it at a chosen maximum
-	 * quality. Chrome receives the smaller or the larger layer, and the Android
-	 * browser's encoder follows with dynacast: it sends only the layers someone
-	 * receives.
+	 * defaults (VP8 with three simulcast layers and dynacast), captured at 720p,
+	 * and a Chrome testapp without adaptive stream subscribes to it at a chosen
+	 * maximum quality. Chrome receives the smaller or the larger layer, and the
+	 * Android browser's encoder follows with dynacast: it sends only the layers
+	 * someone receives. 720p rather than the testapp's 1080p: the top layer of a
+	 * 1080p camera needs an estimate of 1.8 Mbps or more from Firefox for Android
+	 * (1.2 Mbps for the layer, 0.6 Mbps for the two below it), which the emulator's
+	 * network now and then denies it for tens of seconds; that of a 720p camera
+	 * needs about 1.2 Mbps in all. Even so, the test checks a layer only if the
+	 * browser sends it (see waitUntilSubscriberReceivesLayerIfSent).
 	 */
 	@ParameterizedTest(name = "Android browser: {0} simulcast and dynacast")
 	@ValueSource(strings = { "Chrome", "Firefox" })
@@ -873,11 +892,13 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 		final String who = "Android " + browser;
 		withAndroidBrowserDiagnostics(who, android, () -> {
 			assertPageRunsInAndroid(android, browser);
-			joinTestapp(android, identity, true);
+			joinTestapp(android, identity, 1280, 720);
 			TrackInfo androidVideo = serverTrack(identity, TrackSource.CAMERA);
 			Assertions.assertEquals("video/VP8", androidVideo.getMimeType(), "Wrong codec of " + who);
 			Assertions.assertEquals(3, videoLayers(androidVideo),
 					who + " should publish 3 simulcast layers: " + androidVideo);
+			final PublisherLayerReader middleLayer = androidBrowserLayer(android, "h", null);
+			final PublisherLayerReader topLayer = androidBrowserLayer(android, "f", null);
 
 			this.addSubscriber(chrome, false);
 			connectTestappInstance(chrome, "ChromeUser");
@@ -894,14 +915,14 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			// MEDIUM: the two lower layers
 			this.selectSubscriberVideoQuality(chrome, instance, "MEDIUM");
 			waitUntilAndroidBrowserSendsLayers(android, who, List.of("h", "q"));
-			waitUntilSubscriberFrameWidthAtLeast(chrome, video, (int) (1.5 * lowWidth));
+			waitUntilSubscriberReceivesLayerIfSent(chrome, video, (int) (1.5 * lowWidth), "h", who, middleLayer);
 
 			// HIGH: every layer, and Chrome receives the top one: the camera captures
-			// 1080p, which is six times as wide as the lowest layer and three times as wide
-			// as the middle one
+			// 720p, which is four times as wide as the lowest layer and twice as wide as
+			// the middle one
 			this.selectSubscriberVideoQuality(chrome, instance, "HIGH");
 			waitUntilAndroidBrowserSendsLayers(android, who, List.of("f", "h", "q"));
-			waitUntilSubscriberFrameWidthAtLeast(chrome, video, 3 * lowWidth);
+			waitUntilSubscriberReceivesLayerIfSent(chrome, video, 3 * lowWidth, "f", who, topLayer);
 			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
 		});
 	}
@@ -1034,7 +1055,8 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			this.selectSubscriberVideoQuality(chrome, instance, "LOW");
 			final int lowWidth = waitUntilSubscriberFrameWidthSettles(chrome, video);
 			this.selectSubscriberVideoQuality(chrome, instance, "HIGH");
-			waitUntilSubscriberFrameWidthAtLeast(chrome, video, 2 * lowWidth);
+			waitUntilSubscriberReceivesLayerIfSent(chrome, video, 2 * lowWidth, "upper spatial", who,
+					androidBrowserLayer(android, null, name));
 			waitUntilSubscriberFramesDecodedIncrease(chrome, video, ANDROID_MIN_VIDEO_FPS);
 		});
 	}
@@ -1056,6 +1078,21 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * or nothing, and waits until it is connected and has published
 	 */
 	private void joinTestapp(OpenViduTestappUser user, String identity, boolean publishes) throws Exception {
+		joinTestapp(user, identity, publishes, 0, 0);
+	}
+
+	/**
+	 * Like {@link #joinTestapp(OpenViduTestappUser, String, boolean)}, publishing
+	 * the camera captured at this size instead of the testapp's 1920x1080, and
+	 * checking that the camera track has that size
+	 */
+	private void joinTestapp(OpenViduTestappUser user, String identity, int captureWidth, int captureHeight)
+			throws Exception {
+		joinTestapp(user, identity, true, captureWidth, captureHeight);
+	}
+
+	private void joinTestapp(OpenViduTestappUser user, String identity, boolean publishes, int captureWidth,
+			int captureHeight) throws Exception {
 		user.getDriver().findElement(By.id("add-user-btn")).click();
 		final String publisherCheckbox = "#openvidu-instance-0 .publisher-checkbox input";
 		user.getWaiter().until(ExpectedConditions.presenceOfElementLocated(By.cssSelector(publisherCheckbox)));
@@ -1067,11 +1104,62 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			waitUntilTestapp(user, "the testapp instance to be set not to publish",
 					"return document.querySelector(arguments[0]).checked;", Boolean.FALSE::equals, publisherCheckbox);
 		}
+		if (captureWidth > 0) {
+			setTestappCameraCapture(user, captureWidth, captureHeight);
+		}
 		connectTestappInstance(user, identity);
 		user.getEventManager().waitUntilEventReaches("connected", "RoomEvent", 1);
 		if (publishes) {
 			user.getEventManager().waitUntilEventReaches("localTrackPublished", "RoomEvent", 2);
 		}
+		if (captureWidth > 0) {
+			final String size = captureWidth + "x" + captureHeight;
+			waitUntilTestapp(user, "the camera to be captured at " + size,
+					"const publication = Array.from(window['room_0'].localParticipant.videoTrackPublications.values())"
+							+ "  .find(p => p.source === 'camera');"
+							+ "const settings = publication && publication.track"
+							+ "  && publication.track.mediaStreamTrack.getSettings();"
+							+ "return settings ? settings.width + 'x' + settings.height : null;",
+					size::equals);
+		}
+	}
+
+	/**
+	 * Sets the size at which testapp instance 0 captures its camera, in its options
+	 * dialog, driven from JavaScript because it does not fit a phone's screen: the
+	 * dialog opens with the testapp's custom capture options (1920x1080), whose
+	 * width and height Angular takes from the input events of their fields
+	 */
+	private static void setTestappCameraCapture(OpenViduTestappUser user, int width, int height) {
+		testappRun(user, """
+				const until = (selector, present = true) => new Promise((resolve, reject) => {
+					const deadline = Date.now() + 10000;
+					const poll = () => {
+						const element = document.querySelector(selector);
+						if (!!element === present) {
+							resolve(element);
+						} else if (Date.now() > deadline) {
+							reject(new Error((present ? 'no ' : 'still a ') + selector));
+						} else {
+							setTimeout(poll, 100);
+						}
+					};
+					poll();
+				});
+				const setNumber = async (selector, value) => {
+					const input = await until(selector);
+					input.value = String(value);
+					input.dispatchEvent(new Event('input', { bubbles: true }));
+				};
+				const [width, height] = [arguments[0], arguments[1]];
+				return (async () => {
+					(await until('#room-options-btn-0')).click();
+					await setNumber('#resolution-video-capture-options-width', width);
+					await setNumber('#resolution-video-capture-options-height', height);
+					(await until('#close-dialog-btn')).click();
+					await until('#close-dialog-btn', false);
+				})();
+				""", width, height);
 	}
 
 	/** Waits until testapp instance 0 has this many remote participants */
@@ -1210,7 +1298,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 						+ "return sender ? sender.getParameters().encodings.filter(e => e.active !== false)"
 						+ "  .map(e => e.rid).sort().join(',') : null;",
 				expected::equals);
-		log.info("{} sends the simulcast layers {} (after {})", who, rids, secondsSince(start));
+		log.info("{} has only the simulcast layers {} enabled (after {})", who, rids, secondsSince(start));
 	}
 
 	/**
@@ -1481,8 +1569,40 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * waits until both capture. The React Native and Flutter apps publish with
 	 * their SDK's defaults, VP8 with simulcast, and give no counters of what they
 	 * capture: it waits until both tracks are published.
+	 *
+	 * An app that crashes in native code while it connects is opened again and
+	 * connects again, once: the native app crashed in a CI run inside the WebRTC of
+	 * its LiveKit SDK (Android SDK 2.31.0), right after its microphone started
+	 * (a libc++ hardening abort, "span&lt;T&gt;::operator[](index): index out of
+	 * range", on WebRTC's capture path: AudioRecordJni, AudioDeviceBuffer,
+	 * AudioTransportImpl, the resampling of an empty frame), before anything the
+	 * test checks. The test logs the crash dump and {@link AndroidResults} lists
+	 * the crash; a second crash, or any other failure, fails the test.
 	 */
 	private void connectAndroidApp(OpenViduAndroidAppUser android, String videoCodec, boolean simulcast)
+			throws Exception {
+		final String packageName = android.app().packageName;
+		try {
+			connectAndroidAppOnce(android, videoCodec, simulcast);
+		} catch (Exception | AssertionError e) {
+			final String crash = androidAppNativeCrash(packageName);
+			if (crash == null) {
+				throw e;
+			}
+			final Matcher abort = Pattern.compile("Abort message: '(.*)'").matcher(crash);
+			final String what = "the " + android.app() + " app crashed in native code while connecting ("
+					+ (abort.find() ? abort.group(1).strip() : "no abort message") + ") and was opened again";
+			log.warn("{}. The test goes on. Crash dump:\n{}", what, crash);
+			AndroidResults.appCrashed(what);
+			androidShell("logcat", "-b", "all", "-c");
+			android.getDriver().activateApp(packageName);
+			// Its controls exist once it writes its status, half a second after it starts
+			android.waitUntilStatus("the app to be open again", status -> status.has("state"), ANDROID_WAIT);
+			connectAndroidAppOnce(android, videoCodec, simulcast);
+		}
+	}
+
+	private void connectAndroidAppOnce(OpenViduAndroidAppUser android, String videoCodec, boolean simulcast)
 			throws Exception {
 		if (android.app() != AndroidApp.NATIVE) {
 			Assertions.assertTrue((videoCodec == null || "vp8".equals(videoCodec)) && simulcast,
@@ -1768,15 +1888,17 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Waits until the app's encoder sends exactly the given simulcast layers (rids,
-	 * sorted) and pauses the others, as dynacast asks it to
+	 * Waits until the app has exactly the given simulcast layers (rids, sorted)
+	 * enabled and the others paused, as dynacast asks it to: the "active" flag of
+	 * its outbound streams, which says what the encoder is asked to send, not what
+	 * it sends (see waitUntilSubscriberReceivesLayerIfSent)
 	 */
 	private void waitUntilAndroidAppSendsLayers(OpenViduAndroidAppUser android, List<String> rids)
 			throws InterruptedException {
 		JsonObject status = android.waitUntilStatus(
 				"its encoder to send only the simulcast layers " + rids + " (dynacast)",
 				s -> activeLayers(s).equals(rids), ANDROID_WAIT);
-		log.info("The {} app sends the simulcast layers {}: {}", android.app(), rids,
+		log.info("The {} app has only the simulcast layers {} enabled: {}", android.app(), rids,
 				OpenViduAndroidAppUser.localVideoLayers(status));
 	}
 
@@ -2104,31 +2226,242 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Waits until the frame width of the remote video is at least this wide.
-	 * Within ANDROID_WAIT: the top layer of a video the emulator encodes needs the
-	 * bandwidth estimation to climb (up to 9 s from Firefox for Android)
+	 * What a publisher in the emulator encodes of one layer of a video, in two
+	 * readings of its WebRTC stats a second or more apart: whether it sends new
+	 * frames of the layer at least as wide as asked, whether the layer is enabled
+	 * (dynacast pauses the layers nobody receives), and every outbound stream of
+	 * the video for the log
 	 */
-	private void waitUntilSubscriberFrameWidthAtLeast(OpenViduTestappUser user, WebElement video, int width)
-			throws InterruptedException {
+	private record PublisherLayer(boolean sending, boolean enabled, String description) {
+	}
+
+	@FunctionalInterface
+	private interface PublisherLayerReader {
+		PublisherLayer read(int width) throws Exception;
+	}
+
+	/**
+	 * Waits until the subscriber receives the video of a publisher in the emulator
+	 * at least this wide: a layer that the publisher sends only while its estimate
+	 * of its bandwidth allows it. The emulator's network now and then keeps that
+	 * estimate under what the layer needs for tens of seconds (Firefox for
+	 * Android's fell from 3.2 Mbps to 1.2-1.9 Mbps when the top layer of a 1080p
+	 * camera came back, which needs 1.8 Mbps with the two below it), and then the
+	 * publisher does not send the layer and there is nothing for the server to
+	 * forward. So the test reads what the publisher encodes as well (a reading
+	 * takes a second or two):
+	 * <ul>
+	 * <li>the subscriber receives the layer: done;</li>
+	 * <li>the publisher has been sending the layer for the last
+	 * ANDROID_LAYER_STEADY, or the layer is paused (dynacast, which must send every
+	 * layer a subscriber receives), and the subscriber does not receive it within
+	 * ANDROID_WAIT of the publisher's first frames of it: the server does not
+	 * forward it, and the test fails;</li>
+	 * <li>the publisher never sends the layer within ANDROID_WAIT, or not steadily:
+	 * the check is not made on this machine. It says so in the log ("NOT CHECKED")
+	 * and in the table of {@link AndroidResults}, and the test goes on.</li>
+	 * </ul>
+	 */
+	private void waitUntilSubscriberReceivesLayerIfSent(OpenViduTestappUser subscriber, WebElement video, int width,
+			String layer, String publisher, PublisherLayerReader reader) throws InterruptedException {
+		final String check = browserName(subscriber) + " receives the " + layer + " layer of " + publisher + " ("
+				+ width + " pixels wide or more)";
 		final long start = System.currentTimeMillis();
-		final long deadline = start + ANDROID_WAIT.toMillis();
-		JsonObject layer = new JsonObject();
+		long deadline = start + ANDROID_WAIT.toMillis();
+		long sendingSince = -1;
+		boolean sent = false;
+		PublisherLayer sample = null;
+		JsonObject received;
 		while (true) {
-			try {
-				layer = this.getSubscriberVideoLayer(user, video);
-				long frameWidth = this.getLayerCounter(layer, "frameWidth");
-				if (isStatPresent(frameWidth) && frameWidth >= width) {
-					break;
-				}
-			} catch (Exception e) {
-				// The info dialog was not ready: read it again
+			received = this.readSubscriberVideoLayer(subscriber, video);
+			if (this.getLayerCounter(received, "frameWidth") >= width) {
+				log.info("{}: {} pixels wide (after {})", check, this.getLayerCounter(received, "frameWidth"),
+						secondsSince(start));
+				return;
 			}
-			Assertions.assertTrue(System.currentTimeMillis() < deadline, "Timeout waiting for a frame width of at least "
-					+ width + ". " + describeSubscriberVideoLayer(layer));
-			Thread.sleep(250);
+			final long sampleStart = System.currentTimeMillis();
+			sample = readPublisherLayer(reader, width);
+			final long now = System.currentTimeMillis();
+			if (sample.sending()) {
+				if (sendingSince < 0) {
+					sendingSince = sampleStart;
+				}
+				if (!sent) {
+					sent = true;
+					deadline = now + ANDROID_WAIT.toMillis();
+				}
+			} else {
+				sendingSince = -1;
+			}
+			if (now >= deadline) {
+				break;
+			}
 		}
-		log.info("{} receives the Android video {} pixels wide (at least {}, after {})", browserName(user),
-				this.getLayerCounter(layer, "frameWidth"), width, secondsSince(start));
+		received = this.readSubscriberVideoLayer(subscriber, video);
+		if (this.getLayerCounter(received, "frameWidth") >= width) {
+			log.info("{}: {} pixels wide (after {})", check, this.getLayerCounter(received, "frameWidth"),
+					secondsSince(start));
+			return;
+		}
+		final long steadyMillis = sendingSince < 0 ? 0 : System.currentTimeMillis() - sendingSince;
+		final String state = "Received: " + describeSubscriberVideoLayer(received) + ". Sent: " + sample.description();
+		Assertions.assertTrue(sample.enabled(),
+				"Timeout waiting until " + check + ": the layer is paused (dynacast). " + state);
+		Assertions.assertTrue(steadyMillis < ANDROID_LAYER_STEADY.toMillis(), "Timeout waiting until " + check
+				+ ": " + publisher + " has been sending it for the last " + steadyMillis / 1000 + " s. " + state);
+		final String why = sent ? publisher + " sent it now and then only" : publisher + " never sent it";
+		log.warn("NOT CHECKED on this machine: {}. {}, as much as its estimate of its bandwidth allowed. {}", check,
+				why, state);
+		AndroidResults.notChecked(check + ": " + why);
+	}
+
+	// The subscriber's stats of the video, empty if the info dialog was not ready
+	private JsonObject readSubscriberVideoLayer(OpenViduTestappUser subscriber, WebElement video) {
+		try {
+			return this.getSubscriberVideoLayer(subscriber, video);
+		} catch (Exception e) {
+			return new JsonObject();
+		}
+	}
+
+	// A reading that failed counts as a layer not sent, still enabled
+	private static PublisherLayer readPublisherLayer(PublisherLayerReader reader, int width)
+			throws InterruptedException {
+		try {
+			return reader.read(width);
+		} catch (InterruptedException e) {
+			throw e;
+		} catch (Exception e) {
+			Thread.sleep(1000);
+			return new PublisherLayer(false, true, "could not read the publisher's stats: " + e);
+		}
+	}
+
+	/**
+	 * Reads what testapp instance 0 in an Android browser encodes of the given
+	 * simulcast layer (rid, null with SVC) of a video track (by name, null for the
+	 * camera): its outbound-rtp stats a second apart. A layer that the stats do not
+	 * name (with SVC, or a browser that leaves out the rid) is any stream at least
+	 * as wide as asked, since the lower layers are narrower
+	 */
+	private static PublisherLayerReader androidBrowserLayer(OpenViduTestappUser android, String rid,
+			String trackName) {
+		return width -> {
+			final String json = String.valueOf(((JavascriptExecutor) android.getDriver()).executeAsyncScript(
+					ANDROID_BROWSER_LAYERS_SCRIPT, trackName));
+			final JsonObject stats = JsonParser.parseString(json).getAsJsonObject();
+			if (stats.has("error")) {
+				throw new IllegalStateException(stats.get("error").getAsString());
+			}
+			boolean named = false, sending = false, enabled = true;
+			final List<String> streams = new ArrayList<>();
+			for (JsonElement element : stats.getAsJsonArray("layers")) {
+				final JsonObject stream = element.getAsJsonObject();
+				named |= rid != null && rid.equals(stringOrNull(stream, "rid"));
+			}
+			for (JsonElement element : stats.getAsJsonArray("layers")) {
+				final JsonObject stream = element.getAsJsonObject();
+				final boolean isLayer = !named || rid.equals(stringOrNull(stream, "rid"));
+				sending |= isLayer && longOrZero(stream, "width") >= width && longOrZero(stream, "newFrames") > 0;
+				streams.add(stream.toString());
+			}
+			if (rid != null) {
+				for (JsonElement encoding : stats.getAsJsonArray("encodings")) {
+					final JsonObject e = encoding.getAsJsonObject();
+					if (rid.equals(stringOrNull(e, "rid"))) {
+						enabled = e.get("active").getAsBoolean();
+					}
+				}
+			}
+			return new PublisherLayer(sending, enabled, String.join(", ", streams) + ", encodings "
+					+ stats.getAsJsonArray("encodings") + ", availableOutgoingBitrate "
+					+ stringOrNull(stats, "availableOutgoingBitrate"));
+		};
+	}
+
+	// For executeAsyncScript in testapp instance 0: the outbound-rtp stats of a
+	// local video track (arguments[0], its name, or null for the camera), read
+	// twice a second apart, with the frames encoded and the kbps sent in between,
+	// and its encodings as dynacast leaves them
+	private static final String ANDROID_BROWSER_LAYERS_SCRIPT = """
+			const done = arguments[arguments.length - 1];
+			const name = arguments[0];
+			const publication = Array.from(window['room_0'].localParticipant.videoTrackPublications.values())
+				.find(p => name ? p.trackName === name : p.source === 'camera');
+			const sender = publication && publication.track && publication.track.sender;
+			if (!sender) {
+				done(JSON.stringify({ error: 'no sender of ' + (name || 'the camera') }));
+				return;
+			}
+			const read = async () => {
+				const streams = {};
+				let available = null;
+				(await sender.getStats()).forEach(s => {
+					if (s.type === 'outbound-rtp') {
+						streams[s.ssrc] = { rid: s.rid ?? null, width: s.frameWidth ?? null, height: s.frameHeight ?? null,
+							framesEncoded: s.framesEncoded ?? 0, bytesSent: s.bytesSent ?? 0, fps: s.framesPerSecond ?? null,
+							limitation: s.qualityLimitationReason ?? null, targetBitrate: s.targetBitrate ?? null };
+					}
+					if (s.type === 'candidate-pair' && s.nominated && s.availableOutgoingBitrate !== undefined) {
+						available = s.availableOutgoingBitrate;
+					}
+				});
+				return { streams, available };
+			};
+			(async () => {
+				const first = await read();
+				await new Promise(resolve => setTimeout(resolve, 1000));
+				const second = await read();
+				const layers = Object.entries(second.streams).map(([ssrc, stream]) => {
+					const before = first.streams[ssrc];
+					return { rid: stream.rid, width: stream.width, height: stream.height, fps: stream.fps,
+						newFrames: before ? stream.framesEncoded - before.framesEncoded : 0,
+						kbps: before ? Math.round((stream.bytesSent - before.bytesSent) * 8 / 1000) : null,
+						limitation: stream.limitation, targetBitrate: stream.targetBitrate };
+				});
+				const encodings = sender.getParameters().encodings.map(e => ({ rid: e.rid ?? null, active: e.active !== false }));
+				done(JSON.stringify({ layers, encodings, availableOutgoingBitrate: second.available }));
+			})().catch(e => done(JSON.stringify({ error: String(e) })));
+			""";
+
+	/**
+	 * Reads what the Android app encodes of the given simulcast layer (rid, null
+	 * with SVC) of its camera: the outbound layers of its status two seconds apart
+	 * (the apps read their stats every second). With SVC, or without a layer of
+	 * that rid, the layer is any one at least as wide as asked
+	 */
+	private static PublisherLayerReader androidAppLayer(OpenViduAndroidAppUser android, String rid) {
+		return width -> {
+			final JsonObject first = android.getStatus();
+			Thread.sleep(2000);
+			final JsonObject second = android.getStatus();
+			final Map<String, Long> framesBefore = new LinkedHashMap<>();
+			for (JsonElement element : OpenViduAndroidAppUser.localVideoLayers(first)) {
+				final JsonObject layer = element.getAsJsonObject();
+				framesBefore.put(String.valueOf(stringOrNull(layer, "rid")), longOrZero(layer, "framesEncoded"));
+			}
+			final JsonArray layers = OpenViduAndroidAppUser.localVideoLayers(second);
+			boolean named = false, sending = false, enabled = true;
+			for (JsonElement element : layers) {
+				named |= rid != null && rid.equals(stringOrNull(element.getAsJsonObject(), "rid"));
+			}
+			for (JsonElement element : layers) {
+				final JsonObject layer = element.getAsJsonObject();
+				final String layerRid = stringOrNull(layer, "rid");
+				final boolean isLayer = !named || rid.equals(layerRid);
+				final Long before = framesBefore.get(String.valueOf(layerRid));
+				final long newFrames = before == null ? 0 : longOrZero(layer, "framesEncoded") - before;
+				sending |= isLayer && longOrZero(layer, "width") >= width && newFrames > 0;
+				if (named && rid.equals(layerRid) && layer.has("active") && layer.get("active").isJsonPrimitive()) {
+					enabled = layer.get("active").getAsBoolean();
+				}
+			}
+			return new PublisherLayer(sending, enabled, layers.toString());
+		};
+	}
+
+	private static long longOrZero(JsonObject json, String field) {
+		return (json == null || !json.has(field) || json.get(field).isJsonNull()) ? 0 : json.get(field).getAsLong();
 	}
 
 	/** The seconds since the given instant, for the logs of a wait: how close it came to its timeout */

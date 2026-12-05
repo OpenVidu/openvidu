@@ -1036,7 +1036,7 @@ public class OpenViduTestE2e {
 				androidShell("am", "force-stop", app);
 			}
 			androidShell("cmd", "connectivity", "airplane-mode", "disable");
-			androidShell("logcat", "-c");
+			androidShell("logcat", "-b", "all", "-c");
 			log.info("Android emulator reused: apps and browsers stopped, network on, logcat cleared");
 		} else {
 			stopAndroidEmulator();
@@ -1163,6 +1163,30 @@ public class OpenViduTestE2e {
 	}
 
 	/**
+	 * The native crash dump of the Android app with this package, if the app crashed
+	 * in native code since the logcat was last cleared (once per test, see
+	 * {@link #prepareAndroidEmulator()}) and is not running any more; null
+	 * otherwise. Android's debuggerd writes the dump, with its abort message, to the
+	 * logcat's crash buffer, headed by "pid: ..., name: ... >>> package <<<".
+	 */
+	protected String androidAppNativeCrash(String packageName) {
+		try {
+			if (androidEmulator == null || !androidEmulator.isRunning()) {
+				return null;
+			}
+			String crashes = androidEmulator.execInContainer("adb", "logcat", "-d", "-b", "crash").getStdout();
+			if (!crashes.contains(">>> " + packageName + " <<<")) {
+				return null;
+			}
+			ExecResult pid = androidEmulator.execInContainer("adb", "shell", "pidof", packageName);
+			return pid.getStdout().isBlank() ? crashes : null;
+		} catch (Exception e) {
+			log.warn("Could not read the crashes of the Android emulator: {}", e.toString());
+			return null;
+		}
+	}
+
+	/**
 	 * Runs a shell command in the shared Android emulator (adb shell)
 	 * and returns its output, failing if it does not exit with 0
 	 */
@@ -1207,6 +1231,17 @@ public class OpenViduTestE2e {
 			return "No Android emulator running";
 		}
 		StringBuilder diagnostics = new StringBuilder();
+		try {
+			// The crashes since the logcat was last cleared, whole: a native crash dump
+			// (its abort message and backtrace) is far more than the last lines of the
+			// main buffer can hold
+			ExecResult crashes = androidEmulator.execInContainer("adb", "logcat", "-d", "-b", "crash");
+			if (!crashes.getStdout().isBlank()) {
+				diagnostics.append("logcat crash buffer:\n").append(crashes.getStdout().strip()).append('\n');
+			}
+		} catch (Exception e) {
+			diagnostics.append("Could not read the logcat's crash buffer: ").append(e).append('\n');
+		}
 		try {
 			// Without Appium's server in the emulator, which logs every response to a
 			// command (the status, twice a second), adbd, which logs every connection of

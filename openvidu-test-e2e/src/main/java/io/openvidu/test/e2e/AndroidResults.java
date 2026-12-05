@@ -32,7 +32,10 @@ import io.openvidu.test.e2e.OpenViduTestE2e.AndroidApp;
  * {@link OpenViduTestE2e#setupAndroidApp} and
  * {@link OpenViduTestE2e#setupAndroidBrowser} report before anything else, and
  * every Android test opens its platform first; a test that failed without
- * opening one is listed apart.
+ * opening one is listed apart. What a test did not take as a failure is listed
+ * too, with the platforms of its test: a check that it could not make on the
+ * machine (see {@link #notChecked(String)}), and a crash of an Android app in
+ * its LiveKit SDK that it recovered from (see {@link #appCrashed(String)}).
  */
 public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, TestWatcher, AfterAllCallback {
 
@@ -59,6 +62,23 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	private static final Map<Platform, List<String>> failed = new EnumMap<>(Platform.class);
 	private static final Map<Platform, List<String>> skipped = new EnumMap<>(Platform.class);
 	private static final List<String> failedWithoutPlatform = new ArrayList<>();
+	private static final Map<Note, Map<Platform, List<String>>> notes = new EnumMap<>(Note.class);
+	private static final List<Map.Entry<Note, String>> notesInTest = new ArrayList<>();
+
+	/** What a test did not take as a failure, listed under the table */
+	private enum Note {
+		NOT_CHECKED("check not made", "checks not made", "Not checked on this machine (not failures)"),
+		APP_CRASH("app crash recovered from", "app crashes recovered from",
+				"Crashes of an Android app in its LiveKit SDK, recovered from by reopening the app (not failures)");
+
+		private final String one, many, heading;
+
+		Note(String one, String many, String heading) {
+			this.one = one;
+			this.many = many;
+			this.heading = heading;
+		}
+	}
 	private static final Map<Platform, String> browserVersions = new EnumMap<>(Platform.class);
 	private static String androidVersion;
 
@@ -93,6 +113,25 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		}
 	}
 
+	/**
+	 * The test that is running could not make this check on the machine: what it
+	 * depends on did not happen there (a publisher in the emulator never sent the
+	 * layer to check, for instance), which is not a failure of what the test
+	 * checks. The test goes on, and the table lists it
+	 */
+	public static void notChecked(String check) {
+		notesInTest.add(Map.entry(Note.NOT_CHECKED, check));
+	}
+
+	/**
+	 * The Android app crashed in its LiveKit SDK (native code that the SDK ships,
+	 * such as WebRTC), not because of anything the test checks, and the test
+	 * reopened it and went on
+	 */
+	public static void appCrashed(String crash) {
+		notesInTest.add(Map.entry(Note.APP_CRASH, crash));
+	}
+
 	/** The emulator's system: its Android release and API level */
 	static void androidVersion(String release, String apiLevel) {
 		androidVersion = "Android " + release.strip() + " (API " + apiLevel.strip() + ")";
@@ -105,11 +144,14 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		failed.clear();
 		skipped.clear();
 		failedWithoutPlatform.clear();
+		notes.clear();
+		notesInTest.clear();
 	}
 
 	@Override
 	public void beforeEach(ExtensionContext context) {
 		opened.clear();
+		notesInTest.clear();
 	}
 
 	@Override
@@ -133,8 +175,14 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	private static void record(ExtensionContext context, Map<Platform, List<String>> outcome) {
 		for (Platform platform : opened) {
 			outcome.computeIfAbsent(platform, p -> new ArrayList<>()).add(context.getDisplayName());
+			for (Map.Entry<Note, String> note : notesInTest) {
+				notes.computeIfAbsent(note.getKey(), n -> new EnumMap<>(Platform.class))
+						.computeIfAbsent(platform, p -> new ArrayList<>())
+						.add(context.getDisplayName() + ": " + note.getValue());
+			}
 		}
 		opened.clear();
+		notesInTest.clear();
 	}
 
 	@Override
@@ -158,8 +206,16 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		md.append(row("Android", androidVersion != null ? androidVersion : "not started",
 				result(passedTests, failedTests, skippedTests)));
 		for (Platform platform : Platform.values()) {
+			List<String> counts = new ArrayList<>();
+			for (Note note : Note.values()) {
+				int count = size(notes.getOrDefault(note, Map.of()), platform);
+				if (count > 0) {
+					counts.add(count + " " + (count == 1 ? note.one : note.many));
+				}
+			}
 			md.append(row(platform.label, version(platform),
-					result(size(passed, platform), size(failed, platform), size(skipped, platform))));
+					result(size(passed, platform), size(failed, platform), size(skipped, platform))
+							+ (counts.isEmpty() ? "" : " (" + String.join(", ", counts) + ")")));
 		}
 		List<String> failures = new ArrayList<>();
 		for (Platform platform : Platform.values()) {
@@ -173,6 +229,18 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		if (!failures.isEmpty()) {
 			md.append("\nFailed:\n");
 			failures.stream().distinct().forEach(test -> md.append("- ").append(test).append('\n'));
+		}
+		for (Note note : Note.values()) {
+			List<String> items = new ArrayList<>();
+			for (Platform platform : Platform.values()) {
+				for (String item : notes.getOrDefault(note, Map.of()).getOrDefault(platform, List.of())) {
+					items.add(item + " (" + platform.label + ")");
+				}
+			}
+			if (!items.isEmpty()) {
+				md.append('\n').append(note.heading).append(":\n");
+				items.stream().distinct().forEach(item -> md.append("- ").append(item).append('\n'));
+			}
 		}
 		return md.toString();
 	}
