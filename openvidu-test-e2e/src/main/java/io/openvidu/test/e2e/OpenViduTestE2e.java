@@ -1220,6 +1220,32 @@ public class OpenViduTestE2e {
 	}
 
 	/**
+	 * The warnings and errors of the process of the Android app with this package
+	 * since the logcat was last cleared (once per test), the last 300, without
+	 * those WebRTC logs for every candidate pair or every frame
+	 */
+	private String androidAppWarnings(String packageName) {
+		try {
+			String pid = androidEmulator.execInContainer("adb", "shell", "pidof", packageName).getStdout().strip()
+					.split("\\s+")[0];
+			if (pid.isEmpty()) {
+				return "No process of " + packageName + " to read its warnings from\n";
+			}
+			// Lines of "adb logcat" (threadtime): date, time, pid, tid, level, tag: message
+			Pattern line = Pattern.compile("^\\S+\\s+\\S+\\s+" + Pattern.quote(pid) + "\\s+\\d+\\s+[WEF]\\s");
+			List<String> warnings = androidEmulator.execInContainer("adb", "logcat", "-d", "*:W").getStdout().lines()
+					.filter(l -> line.matcher(l).find())
+					.filter(l -> !l.contains("connection.cc") && !l.contains("not connected to a VideoSink"))
+					.toList();
+			return "Warnings and errors of " + packageName + " (pid " + pid + ") during the test, "
+					+ (warnings.size() > 300 ? "the last 300 of " + warnings.size() : warnings.size()) + ":\n"
+					+ String.join("\n", warnings.subList(Math.max(0, warnings.size() - 300), warnings.size())) + "\n";
+		} catch (Exception e) {
+			return "Could not read the warnings of " + packageName + ": " + e + "\n";
+		}
+	}
+
+	/**
 	 * The native crash dump of the Android app with this package, if the app crashed
 	 * in native code since the logcat was last cleared (once per test, see
 	 * {@link #prepareAndroidEmulator()}) and is not running any more; null
@@ -1284,10 +1310,26 @@ public class OpenViduTestE2e {
 	 * failure of an Android test.
 	 */
 	protected String androidDiagnostics() {
+		return androidDiagnostics(null);
+	}
+
+	/**
+	 * {@link #androidDiagnostics()}, preceded by the warnings and errors that the
+	 * process of the Android app with this package logged during the whole test,
+	 * where its LiveKit SDK reports what went wrong (livekit-client's console.warn
+	 * in the React Native app, for instance). The last lines of the logcat cover
+	 * only the last seconds of a test, after the wait that failed: in CI run
+	 * 47530004368 the React Native app never subscribed to a video, and those
+	 * lines held nothing of when it should have.
+	 */
+	protected String androidDiagnostics(String packageName) {
 		if (androidEmulator == null || !androidEmulator.isRunning()) {
 			return "No Android emulator running";
 		}
 		StringBuilder diagnostics = new StringBuilder();
+		if (packageName != null) {
+			diagnostics.append(androidAppWarnings(packageName));
+		}
 		try {
 			// The crashes since the logcat was last cleared, whole: a native crash dump
 			// (its abort message and backtrace) is far more than the last lines of the

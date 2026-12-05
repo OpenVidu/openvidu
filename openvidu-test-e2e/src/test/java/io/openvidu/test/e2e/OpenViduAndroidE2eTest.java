@@ -1562,7 +1562,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 				status = "unavailable (" + statusError.getMessage() + ")";
 			}
 			log.error("The Android test failed. Status of the Android app: {}", status);
-			log.error("Android diagnostics:\n{}", androidDiagnostics());
+			log.error("Android diagnostics:\n{}", androidDiagnostics(android.app().packageName));
 			discardAndroidEmulator();
 			throw e;
 		}

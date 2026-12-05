@@ -186,8 +186,10 @@ index out of range`) on WebRTC's capture path (`AudioRecordJni`,
 before anything the test checks. The test logs the crash dump, which Android
 keeps in the logcat's crash buffer, and the results table lists the crash; a
 second crash, or any other failure, still fails the test. When a test fails, its
-diagnostics print that crash buffer in full, before the last lines of the main
-logcat.
+diagnostics print that crash buffer in full, then the warnings and errors that
+the app's process logged during the whole test (the last 300, where its LiveKit
+SDK reports what went wrong; the last lines of the logcat cover only the seconds
+after the wait that failed), then the last lines of the main logcat.
 
 The tests judge the video the app receives by the frames WebRTC decodes (its
 inbound-rtp stats, as for the browsers), not by the frames that reach the app's
