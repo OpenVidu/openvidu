@@ -257,8 +257,21 @@ platform as well as the emulator and Appium):
    app. When an earlier test used the emulator (the browser tests and the other
    apps below share it), it first kills the apps' and the browsers' processes,
    turns the network back on (the reconnection test turns it off) and clears the
-   logcat, so each test starts with a fresh app. After a failed test the next
-   one boots a new emulator, and the last test stops it. The tests are
+   logcat, so each test starts with a fresh app. Every test, too, leaves the
+   emulator with a single network, its Wi-Fi, and waits until that is its
+   default network, validated (`useOnlyWifiInAndroidEmulator`). The emulator
+   boots with two, mobile data and Wi-Fi, and Wi-Fi takes over once it is
+   validated, with mobile data still up behind it. Whenever Android
+   re-evaluated the Wi-Fi and found it without internet (its probe to Google, a
+   data stall), it moved the default network to mobile data and back later, and
+   every LiveKit SDK in the emulator reconnected in the middle of a test, as on a
+   phone that changes networks (the Flutter app resumed its session on
+   "cellular" 10 seconds after joining, then joined again, and the test ran out
+   of time). So mobile data is turned off (`svc data disable`) and Android takes
+   the Wi-Fi as validated without probing it (`captive_portal_mode` 0). After the
+   reconnection test's airplane mode the Wi-Fi is back in about 4 seconds.
+   After a failed test the next one boots a new emulator, and the last test
+   stops it. The tests are
    skipped on a host without KVM: there the emulator would need tens of minutes
    to boot.
 3. Inside the emulator `localhost` is the emulator itself and the host's
@@ -361,7 +374,9 @@ scrolled into view first, because adaptive stream sends no video to an element
 out of the view. Tracks other than the testapp's own camera and microphone are
 published from JavaScript with livekit-client (`publishVideoTrack`). When one
 fails, a screenshot of the page goes to `target/android-screenshots` (uploaded
-by the CI workflow) and the emulator's logcat to the log.
+by the CI workflow), and the log gets the emulator's logcat and the testapp's
+PeerConnections: their transceivers and the media lines of both descriptions,
+which say which SSRC the browser was told to receive on each m-section.
 
 The browsers are in the emulator image, in `/opt/browsers`, which
 `/opt/browsers/versions` lists (the test logs it):

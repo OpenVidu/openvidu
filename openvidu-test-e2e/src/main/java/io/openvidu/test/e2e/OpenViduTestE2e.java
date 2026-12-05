@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.net.ssl.SSLContext;
@@ -1018,9 +1019,10 @@ public class OpenViduTestE2e {
 	 * Gives the test the Android emulator that the tests of this JVM share
 	 * ({@link #ANDROID_IMAGE}, with an Appium server). The first test boots it,
 	 * which takes about a minute. Every later test gets it as the first one did:
-	 * the Android apps and the browsers are stopped, its network is on (the
-	 * reconnection test turns it off and on) and its logcat is empty. An emulator
-	 * that stopped answering, or that a failed test was using (see
+	 * the Android apps and the browsers are stopped, its only network, the Wi-Fi,
+	 * is up (see {@link #useOnlyWifiInAndroidEmulator()}; the reconnection test
+	 * turns it off and on) and its logcat is empty. An emulator that stopped
+	 * answering, or that a failed test was using (see
 	 * {@link #discardAndroidEmulator()}), is replaced by a new one, whatever state
 	 * it was left in. {@link #stopAndroidEmulator()} stops it after the tests.
 	 */
@@ -1037,11 +1039,66 @@ public class OpenViduTestE2e {
 			}
 			androidShell("cmd", "connectivity", "airplane-mode", "disable");
 			androidShell("logcat", "-b", "all", "-c");
-			log.info("Android emulator reused: apps and browsers stopped, network on, logcat cleared");
+			log.info("Android emulator reused: apps and browsers stopped, logcat cleared");
 		} else {
 			stopAndroidEmulator();
 			startAndroidEmulator();
 		}
+		useOnlyWifiInAndroidEmulator();
+	}
+
+	/**
+	 * Leaves the emulator with a single network, its Wi-Fi, and waits until that is
+	 * its default network, validated. The emulator boots with two: mobile data
+	 * (eth0, 10.0.2.15) and Wi-Fi (wlan0, 10.0.2.16), which becomes the default
+	 * network once validated, a few seconds after mobile data, while mobile data
+	 * stays up behind it. Whenever Android re-evaluated the Wi-Fi and found it
+	 * without internet (its validation probe to Google, a data stall), it moved
+	 * the default network to mobile data, and back later, and every LiveKit SDK in
+	 * the emulator reconnected in the middle of a test, as on a phone that changes
+	 * networks: the Flutter app resumed its session on "cellular" 10 s after
+	 * joining in CI run 47515095753, then joined again, and the test ran out of
+	 * time; in CI run 47515099811 the apps joined on "cellular" for 20 minutes
+	 * before the Wi-Fi took over. With mobile data off there is nothing to move
+	 * to, and captive_portal_mode 0 has Android take the Wi-Fi as validated
+	 * without probing it. After the reconnection test's airplane mode, the Wi-Fi
+	 * is back in about 4 s.
+	 */
+	private void useOnlyWifiInAndroidEmulator() throws Exception {
+		androidShell("settings", "put", "global", "captive_portal_mode", "0");
+		androidShell("svc", "data", "disable");
+		final long start = System.currentTimeMillis();
+		final long deadline = start + Duration.ofSeconds(60).toMillis();
+		final Pattern defaultNetwork = Pattern.compile("(?m)^Active default network: (\\S+)");
+		final Pattern network = Pattern.compile("^  NetworkAgentInfo\\{network\\{(\\d+)\\}.*?ni\\{(\\w+)[^ ]* (\\w+)");
+		String networks;
+		while (true) {
+			String dump = androidShell("dumpsys", "connectivity");
+			Matcher defaultMatcher = defaultNetwork.matcher(dump);
+			String defaultId = defaultMatcher.find() ? defaultMatcher.group(1) : "none";
+			List<String> current = new ArrayList<>();
+			boolean wifiDefault = false;
+			for (String line : dump.split("\\R")) {
+				Matcher matcher = network.matcher(line);
+				if (matcher.find()) {
+					boolean validated = line.contains("IS_VALIDATED");
+					current.add(matcher.group(1) + " " + matcher.group(2) + " " + matcher.group(3)
+							+ (validated ? " validated" : " not validated"));
+					wifiDefault |= matcher.group(1).equals(defaultId) && matcher.group(2).equals("WIFI")
+							&& matcher.group(3).equals("CONNECTED") && validated;
+				}
+			}
+			networks = "default network " + defaultId + ", networks " + current;
+			if (wifiDefault && current.size() == 1) {
+				break;
+			}
+			if (System.currentTimeMillis() > deadline) {
+				Assertions.fail("The Android emulator's Wi-Fi is not its only network, validated, after 60 s: "
+						+ networks);
+			}
+			Thread.sleep(500);
+		}
+		log.info("Android emulator on Wi-Fi only ({}, after {} ms)", networks, System.currentTimeMillis() - start);
 	}
 
 	/**

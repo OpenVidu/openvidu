@@ -1334,6 +1334,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 				log.error("The Android browser test failed. No screenshot of the page: {}",
 						screenshotError.getMessage());
 			}
+			try {
+				log.error("PeerConnections of the Android browser's testapp:\n{}",
+						((JavascriptExecutor) android.getDriver()).executeScript(PEER_CONNECTIONS_SCRIPT));
+			} catch (Exception scriptError) {
+				log.error("No PeerConnections of the Android browser's testapp: {}", scriptError.getMessage());
+			}
 			log.error("Android diagnostics:\n{}", androidDiagnostics());
 			discardAndroidEmulator();
 			throw e;
@@ -2378,6 +2384,34 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 					+ stringOrNull(stats, "availableOutgoingBitrate"));
 		};
 	}
+
+	// For executeScript in testapp instance 0, when a test fails: each of its
+	// PeerConnections (one, or a publisher and a subscriber), with its states, its
+	// transceivers and the media lines of both descriptions (m=, mid, direction,
+	// msid, ssrc, rid, rtpmap and extmap), which say what the browser was told to
+	// receive on each m-section
+	private static final String PEER_CONNECTIONS_SCRIPT = """
+			const room = window['room_0'];
+			if (!room || !room.engine || !room.engine.pcManager) { return 'no Room in testapp instance 0'; }
+			const media = /^(m=|a=(mid|msid|ssrc|ssrc-group|rid|simulcast|rtpmap|extmap|sendrecv|sendonly|recvonly|inactive)[:\\r]?)/;
+			const lines = sdp => (sdp || '').split(/\\r?\\n/).filter(l => media.test(l)).map(l => '    ' + l).join('\\n');
+			const out = [];
+			for (const name of ['publisher', 'subscriber']) {
+				const transport = room.engine.pcManager[name];
+				const pc = transport && (transport.pc || transport._pc);
+				if (!pc) { continue; }
+				out.push(name + ': connection ' + pc.connectionState + ', ICE ' + pc.iceConnectionState
+						+ ', signaling ' + pc.signalingState);
+				pc.getTransceivers().forEach(t => out.push('  transceiver mid ' + t.mid + ' ' + t.direction
+						+ ' (current ' + t.currentDirection + '), receiver track ' + (t.receiver.track && t.receiver.track.id)
+						+ ', sender track ' + (t.sender.track && t.sender.track.id)));
+				out.push('  local description (' + (pc.localDescription && pc.localDescription.type) + '):\\n'
+						+ lines(pc.localDescription && pc.localDescription.sdp));
+				out.push('  remote description (' + (pc.remoteDescription && pc.remoteDescription.type) + '):\\n'
+						+ lines(pc.remoteDescription && pc.remoteDescription.sdp));
+			}
+			return out.join('\\n');
+			""";
 
 	// For executeAsyncScript in testapp instance 0: the outbound-rtp stats of a
 	// local video track (arguments[0], its name, or null for the camera), read
