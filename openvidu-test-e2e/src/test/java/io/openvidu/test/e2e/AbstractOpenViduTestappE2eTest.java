@@ -224,16 +224,51 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 		return this.getNetemContainerName(user.getBrowserUser());
 	}
 
+	/**
+	 * Disconnects the first numberOfParticipants connected instances of the
+	 * user's testapp, one at a time, each once the previous one has left: its
+	 * room disconnected, its buttons gone, and the instances of its room still
+	 * connected saw it leave.
+	 *
+	 * Every count is the instance's own, taken just before it disconnects. The
+	 * page's totals include the disconnections made earlier in the test, which
+	 * made the waits return at once. And an instance's "disconnected" event
+	 * fires while room.disconnect() runs, before its buttons leave the page, so
+	 * the next disconnection used to take the button of the instance that was
+	 * leaving, which Angular removed during the key press
+	 * (StaleElementReferenceException).
+	 */
 	protected void gracefullyLeaveParticipants(OpenViduTestappUser user, int numberOfParticipants) throws Exception {
-		int accumulatedDisconnected = 0;
+		OpenViduEventManager events = user.getEventManager();
 		for (int j = 1; j <= numberOfParticipants; j++) {
-			user.getDriver().findElement(By.className("disconnect-btn")).sendKeys(Keys.ENTER);
-			user.getEventManager().waitUntilEventReaches("disconnected", "RoomEvent", j);
-			user.getEventManager().waitUntilEventReaches("connectionStateChanged", "RoomEvent", j);
-			accumulatedDisconnected = (j != numberOfParticipants) ? (accumulatedDisconnected + numberOfParticipants - j)
-					: (accumulatedDisconnected);
-			user.getEventManager().waitUntilEventReaches("participantDisconnected", "RoomEvent",
-					accumulatedDisconnected);
+			// [instance, room name] of every instance with a room, in page order
+			@SuppressWarnings("unchecked")
+			List<List<Object>> connected = (List<List<Object>>) ((JavascriptExecutor) user.getDriver())
+					.executeScript("return [...document.querySelectorAll('app-openvidu-instance')]"
+							+ ".filter(i => i.querySelector('.disconnect-btn'))"
+							+ ".map(i => [Number(i.id.replace('openvidu-instance-', '')),"
+							+ " i.querySelector('.room-mat-card-title').textContent.trim()]);");
+			if (connected.isEmpty()) {
+				Assertions.fail("No testapp instance left to disconnect: " + (j - 1) + " of " + numberOfParticipants
+						+ " disconnected");
+			}
+			int leaving = ((Number) connected.get(0).get(0)).intValue();
+			Object room = connected.get(0).get(1);
+			Map<Integer, Integer> participantsDisconnected = new LinkedHashMap<>();
+			connected.stream().skip(1).filter(i -> room.equals(i.get(1))).map(i -> ((Number) i.get(0)).intValue())
+					.forEach(i -> participantsDisconnected.put(i,
+							events.getNumEvents(i, "participantDisconnected-RoomEvent").get()));
+			int disconnected = events.getNumEvents(leaving, "disconnected-RoomEvent").get();
+
+			String button = "#openvidu-instance-" + leaving + " .disconnect-btn";
+			user.getDriver().findElement(By.cssSelector(button)).sendKeys(Keys.ENTER);
+			events.waitUntilEventReaches(leaving, "disconnected", "RoomEvent", disconnected + 1);
+			user.getWaiter().until(d -> (Boolean) ((JavascriptExecutor) d)
+					.executeScript("return document.querySelector(arguments[0]) == null;", button));
+			for (Map.Entry<Integer, Integer> staying : participantsDisconnected.entrySet()) {
+				events.waitUntilEventReaches(staying.getKey(), "participantDisconnected", "RoomEvent",
+						staying.getValue() + 1);
+			}
 		}
 	}
 
