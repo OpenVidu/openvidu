@@ -69,7 +69,11 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	private enum Note {
 		NOT_CHECKED("check not made", "checks not made", "Not checked on this machine (not failures)"),
 		APP_CRASH("app crash recovered from", "app crashes recovered from",
-				"Crashes of an Android app in its LiveKit SDK, recovered from by reopening the app (not failures)");
+				"Crashes of an Android app in its LiveKit SDK, recovered from by reopening the app (not failures)"),
+		NETWORK_OUTAGE("network outage waited out", "network outages waited out",
+				"Losses of the emulator's network that an Android app reconnected through, waited out by the test (not failures)"),
+		SDK_REJOIN("extra join of an SDK", "extra joins of an SDK",
+				"Reconnections that an Android app's SDK completed by joining once more, within its own reconnection window (not failures)");
 
 		private final String one, many, heading;
 
@@ -130,6 +134,24 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	 */
 	public static void appCrashed(String crash) {
 		notesInTest.add(Map.entry(Note.APP_CRASH, crash));
+	}
+
+	/**
+	 * The emulator lost its network during the test that is running (its Wi-Fi
+	 * went down, not because the test turned it off), an Android app reconnected,
+	 * and the test waited for it again
+	 */
+	public static void networkOutage(String outage) {
+		notesInTest.add(Map.entry(Note.NETWORK_OUTAGE, outage));
+	}
+
+	/**
+	 * An Android app's LiveKit SDK did not complete a reconnection with its first
+	 * join and joined once more, as it does on its own within its reconnection
+	 * window, and the test waited for it
+	 */
+	public static void sdkRejoined(String rejoin) {
+		notesInTest.add(Map.entry(Note.SDK_REJOIN, rejoin));
 	}
 
 	/** The emulator's system: its Android release and API level */

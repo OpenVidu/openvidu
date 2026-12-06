@@ -2,9 +2,12 @@ package io.openvidu.test.e2e;
 
 import java.time.Duration;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Assertions;
 import org.openqa.selenium.WebElement;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -78,10 +81,16 @@ import io.openvidu.test.browsers.AndroidAppUser;
  */
 public class OpenViduAndroidAppUser {
 
+	private static final Logger log = LoggerFactory.getLogger(OpenViduAndroidAppUser.class);
+
 	private static final long POLL_INTERVAL_MILLIS = 500;
+
+	/** How many times one wait starts again after a loss of the emulator's network */
+	private static final int MAX_WAIT_RESTARTS = 2;
 
 	private final AndroidAppUser appUser;
 	private final OpenViduTestE2e.AndroidApp app;
+	private Supplier<String> networkChange = () -> null;
 
 	/** The native app */
 	public OpenViduAndroidAppUser(AndroidAppUser appUser) {
@@ -95,6 +104,15 @@ public class OpenViduAndroidAppUser {
 
 	public AndroidDriver getDriver() {
 		return this.appUser.getAndroidDriver();
+	}
+
+	/**
+	 * How {@link #waitUntilStatus} tells that the emulator lost its network: the
+	 * supplier says how the emulator's network changed since it last asked (see
+	 * OpenViduTestE2e#androidNetworkChange), or gives null if it did not
+	 */
+	public void setNetworkChangeCheck(Supplier<String> networkChange) {
+		this.networkChange = networkChange;
 	}
 
 	/** The app: the native one, or the React Native or Flutter one */
@@ -168,19 +186,48 @@ public class OpenViduAndroidAppUser {
 	/**
 	 * Waits until the app's status fulfils the condition and returns it. Fails
 	 * after the timeout, quoting the last status.
+	 *
+	 * If the app reconnects during the wait (its Reconnecting events grow) because
+	 * the emulator lost its network, the wait starts again once the app is
+	 * connected, up to {@link #MAX_WAIT_RESTARTS} times, and {@link AndroidResults}
+	 * lists it. With no airplane mode, the emulator's Wi-Fi went down for 19 s in
+	 * CI run 47548732714 (the Flutter app's packets failed with ENETUNREACH, and
+	 * Android brought the Wi-Fi back as a new network): the app joined again 13 s
+	 * before the wait for its dynacast layers ran out, too soon for the server to
+	 * pause them. A reconnection while the emulator kept its network does not
+	 * extend the wait: that is for the test to catch.
 	 */
 	public JsonObject waitUntilStatus(String description, Predicate<JsonObject> condition, Duration timeout)
 			throws InterruptedException {
-		final long deadline = System.currentTimeMillis() + timeout.toMillis();
+		long deadline = System.currentTimeMillis() + timeout.toMillis();
 		String lastStatus = "none";
 		RuntimeException lastError = null;
+		long reconnections = -1;
+		boolean reconnected = false;
+		int restarts = 0;
 		while (true) {
 			try {
 				JsonObject status = this.getStatus();
 				lastStatus = status.toString();
 				lastError = null;
+				final long count = eventCount(status, "Reconnecting");
+				reconnected |= reconnections >= 0 && count > reconnections;
+				reconnections = count;
 				if (condition.test(status)) {
 					return status;
+				}
+				if (reconnected && "CONNECTED".equals(state(status))) {
+					reconnected = false;
+					final String change = restarts < MAX_WAIT_RESTARTS ? this.networkChange.get() : null;
+					if (change != null) {
+						restarts++;
+						deadline = System.currentTimeMillis() + timeout.toMillis();
+						final String what = "the " + this.app + " app reconnected while the test waited for "
+								+ description + ", because the emulator lost its network (" + change
+								+ "), and the wait started again";
+						log.warn("{}", what);
+						AndroidResults.networkOutage(what);
+					}
 				}
 			} catch (RuntimeException e) {
 				// Not yet: the status is not JSON until the app writes its first one, half a
@@ -194,6 +241,12 @@ public class OpenViduAndroidAppUser {
 			}
 			Thread.sleep(POLL_INTERVAL_MILLIS);
 		}
+	}
+
+	/** How many times the app received the Room event of that name, as its status counts them */
+	public static long eventCount(JsonObject status, String event) {
+		JsonObject events = status.getAsJsonObject("events");
+		return events != null && events.has(event) ? events.get(event).getAsLong() : 0;
 	}
 
 	public static String state(JsonObject status) {

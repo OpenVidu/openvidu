@@ -861,6 +861,8 @@ public class OpenViduTestE2e {
 	private static volatile boolean androidEmulatorReusable = false;
 	// The APKs installed in it, which a new emulator has none of
 	private static final Set<String> androidEmulatorApks = ConcurrentHashMap.newKeySet();
+	/** The emulator's default network, its Wi-Fi, as {@link #androidNetworkChange()} last saw it */
+	private static volatile String androidNetwork = "none";
 
 	/**
 	 * Whether this host can run the Android emulator, which needs KVM: without it,
@@ -1072,10 +1074,12 @@ public class OpenViduTestE2e {
 		final Pattern defaultNetwork = Pattern.compile("(?m)^Active default network: (\\S+)");
 		final Pattern network = Pattern.compile("^  NetworkAgentInfo\\{network\\{(\\d+)\\}.*?ni\\{(\\w+)[^ ]* (\\w+)");
 		String networks;
+		String wifiNetwork;
 		while (true) {
 			String dump = androidShell("dumpsys", "connectivity");
 			Matcher defaultMatcher = defaultNetwork.matcher(dump);
 			String defaultId = defaultMatcher.find() ? defaultMatcher.group(1) : "none";
+			wifiNetwork = defaultId;
 			List<String> current = new ArrayList<>();
 			boolean wifiDefault = false;
 			for (String line : dump.split("\\R")) {
@@ -1098,7 +1102,86 @@ public class OpenViduTestE2e {
 			}
 			Thread.sleep(500);
 		}
+		androidNetwork = wifiNetwork;
 		log.info("Android emulator on Wi-Fi only ({}, after {} ms)", networks, System.currentTimeMillis() - start);
+	}
+
+	/**
+	 * How the emulator's network changed since the test started, or since this was
+	 * last asked, if it did: its default network is no longer the Wi-Fi network it
+	 * was then. When the emulator's Wi-Fi goes down, Android brings it back as a new
+	 * network, with a new id. Null if the network did not change, or if the
+	 * emulator does not say.
+	 */
+	protected String androidNetworkChange() {
+		try {
+			Matcher matcher = Pattern.compile("(?m)^Active default network: (\\S+)")
+					.matcher(androidShell("dumpsys", "connectivity"));
+			String now = matcher.find() ? matcher.group(1) : "none";
+			String before = androidNetwork;
+			if (now.equals(before)) {
+				return null;
+			}
+			androidNetwork = now;
+			return "its default network was " + before + " and is " + now;
+		} catch (Exception | AssertionError e) {
+			log.warn("Could not read the network of the Android emulator: {}", e.toString());
+			return null;
+		}
+	}
+
+	/**
+	 * {@link #androidNetworkChange()} for a change that the test did not make: it
+	 * also logs {@link #androidNetworkEvents()}, so that the log of a test that
+	 * waited out the outage, and passed, says how the emulator lost its network
+	 */
+	protected String androidNetworkOutage() {
+		String change = androidNetworkChange();
+		if (change != null) {
+			log.warn("The Android emulator lost its network: {}\n{}", change, androidNetworkEvents());
+		}
+		return change;
+	}
+
+	/*
+	 * The lines of the logcat that tell how the emulator's Wi-Fi went down and came
+	 * back: the supplicant's connection events (with the reason of a
+	 * disconnection), Android's Wi-Fi state machine, DHCP and the networks that
+	 * ConnectivityService connects, disconnects and makes the default one. In CI
+	 * run 47548732714 the Wi-Fi went down for 19 s in the middle of a test, and
+	 * nothing in the diagnostics said why.
+	 */
+	private static final Pattern ANDROID_NETWORK_EVENT = Pattern.compile("\\s([VDIWEF]\\s+("
+			+ "wpa_supplicant: .*CTRL-EVENT-(?!DSCP|SCAN|BSS|SUBNET|REGDOM)" + "|ConnectivityService: "
+			+ "|NetworkMonitor/\\d+: "
+			+ "|IpClient/wlan0: .*(LinkStateChanged: ifindex \\d+ down|addressRemoved|(?i:provision|lost))"
+			+ "|DhcpClient: "
+			+ "|WifiClientModeImpl\\[[^\\]]*\\]: .*((?i:disconnect|lost|reason)|Supplicant State change|Entering L|Connecting with)"
+			+ "|WifiActiveModeWarden: .*wifi state" + "|(WifiDataStall|WifiHealthMonitor): .*(?i:stall))"
+			+ "|[IWEF]\\s+WifiLastResortWatchdog: )");
+	private static final Pattern ANDROID_NETWORK_NOISE = Pattern.compile(
+			"handleScreenStateChanged|setSuspendOptimizationsNative|Setting DNS servers|NetReassign \\[no changes"
+					+ "|enqueued for agent|checkAndRenewResourceConfig|DhcpClient: Scheduling");
+	// "at okhttp3.RealCall.execute(RealCall.kt:42)" and "... 18 more", the Caused by lines kept
+	private static final Pattern LOGCAT_STACK_FRAME = Pattern.compile(":\\s+(at \\S+\\(.*\\)|\\.\\.\\. \\d+ more)\\s*$");
+
+	/**
+	 * What the emulator's logcat says of its network since the logcat was last
+	 * cleared (once per test), the last 150 lines: none while the Wi-Fi stays up
+	 */
+	protected String androidNetworkEvents() {
+		try {
+			List<String> events = androidEmulator.execInContainer("adb", "logcat", "-d", "-v", "threadtime")
+					.getStdout().lines().filter(l -> ANDROID_NETWORK_EVENT.matcher(l).find())
+					.filter(l -> !ANDROID_NETWORK_NOISE.matcher(l).find())
+					.filter(l -> !LOGCAT_STACK_FRAME.matcher(l).find()).toList();
+			return "Network of the Android emulator during the test, "
+					+ (events.size() > 150 ? "the last 150 lines of " + events.size() : events.size() + " lines")
+					+ ":\n" + String.join("\n", events.subList(Math.max(0, events.size() - 150), events.size()))
+					+ "\n";
+		} catch (Exception e) {
+			return "Could not read the network of the Android emulator: " + e + "\n";
+		}
 	}
 
 	/**
@@ -1222,7 +1305,10 @@ public class OpenViduTestE2e {
 	/**
 	 * The warnings and errors of the process of the Android app with this package
 	 * since the logcat was last cleared (once per test), the last 300, without
-	 * those WebRTC logs for every candidate pair or every frame
+	 * those WebRTC logs for every candidate pair or every frame, and without the
+	 * frames of the stack traces: the native app's failed reconnection attempts in
+	 * CI run 47635757063 logged about 30 lines each, and left in the last 300 only
+	 * the 15 s before the app joined again
 	 */
 	private String androidAppWarnings(String packageName) {
 		try {
@@ -1236,7 +1322,7 @@ public class OpenViduTestE2e {
 			List<String> warnings = androidEmulator.execInContainer("adb", "logcat", "-d", "*:W").getStdout().lines()
 					.filter(l -> line.matcher(l).find())
 					.filter(l -> !l.contains("connection.cc") && !l.contains("not connected to a VideoSink"))
-					.toList();
+					.filter(l -> !LOGCAT_STACK_FRAME.matcher(l).find()).toList();
 			return "Warnings and errors of " + packageName + " (pid " + pid + ") during the test, "
 					+ (warnings.size() > 300 ? "the last 300 of " + warnings.size() : warnings.size()) + ":\n"
 					+ String.join("\n", warnings.subList(Math.max(0, warnings.size() - 300), warnings.size())) + "\n";
@@ -1341,6 +1427,7 @@ public class OpenViduTestE2e {
 		} catch (Exception e) {
 			diagnostics.append("Could not read the logcat's crash buffer: ").append(e).append('\n');
 		}
+		diagnostics.append(androidNetworkEvents());
 		try {
 			// Without Appium's server in the emulator, which logs every response to a
 			// command (the status, twice a second), adbd, which logs every connection of

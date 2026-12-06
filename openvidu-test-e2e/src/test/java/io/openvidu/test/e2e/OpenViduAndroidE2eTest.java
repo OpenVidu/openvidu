@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -119,6 +120,11 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final long ANDROID_MIN_AUDIO_PACKETS_PER_SECOND = 1;
 
 	private static final Duration ANDROID_WAIT = Duration.ofSeconds(30);
+	/**
+	 * How long a LiveKit SDK may take to reconnect: the native SDK (2.31.0) gives a
+	 * reconnection 60 s (RTCEngine's MAX_RECONNECT_TIMEOUT)
+	 */
+	private static final Duration ANDROID_RECONNECTION_WINDOW = Duration.ofSeconds(60);
 
 	// How long a publisher in the emulator must have been sending a layer without
 	// a subscriber receiving it for the test to fail (see
@@ -327,7 +333,9 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * The Android app and a Chrome testapp in a Room, and the emulator loses its
 	 * network for a few seconds (airplane mode). The app reconnects on its own,
 	 * resuming its session or joining again, as the server decides, and then
-	 * Chrome plays its video and audio again and the app plays Chrome's.
+	 * Chrome plays its video and audio again and the app plays Chrome's. The test
+	 * waits for the app to publish again as long as its SDK may take to reconnect
+	 * (see {@link #androidCameraAfterReconnection}).
 	 */
 	@ParameterizedTest(name = "{0} app: reconnection after a network outage")
 	@EnumSource(AndroidApp.class)
@@ -356,9 +364,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 							&& s.getAsJsonObject("events").has("Reconnected"),
 					Duration.ofSeconds(60));
 			log.info("The {} app reconnected. Its events: {}", app, status.getAsJsonObject("events"));
+			// The outage brought the emulator a new Wi-Fi network: what the waits from now
+			// on compare with, so that a reconnection over it is not taken for an outage
+			androidNetworkChange();
 
 			// The media flows again both ways, through the tracks the app publishes now
-			TrackInfo androidVideo = androidTrack(TrackSource.CAMERA);
+			TrackInfo androidVideo = androidCameraAfterReconnection(android);
 			chrome.getWaiter().until(ExpectedConditions.presenceOfElementLocated(
 					By.cssSelector("video.remote[id*='--" + androidVideo.getSid() + "']")));
 			waitUntilTestappPlaysAndroidApp(chrome, android, androidVideo);
@@ -1336,7 +1347,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			}
 			try {
 				log.error("PeerConnections of the Android browser's testapp:\n{}",
-						((JavascriptExecutor) android.getDriver()).executeScript(PEER_CONNECTIONS_SCRIPT));
+						((JavascriptExecutor) android.getDriver()).executeAsyncScript(PEER_CONNECTIONS_SCRIPT));
 			} catch (Exception scriptError) {
 				log.error("No PeerConnections of the Android browser's testapp: {}", scriptError.getMessage());
 			}
@@ -1527,11 +1538,15 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	// Android app helpers
 
 	private OpenViduAndroidAppUser setupAndroidAppUser() throws Exception {
-		return new OpenViduAndroidAppUser(this.setupAndroidApp());
+		OpenViduAndroidAppUser android = new OpenViduAndroidAppUser(this.setupAndroidApp());
+		android.setNetworkChangeCheck(this::androidNetworkOutage);
+		return android;
 	}
 
 	private OpenViduAndroidAppUser setupAndroidAppUser(AndroidApp app) throws Exception {
-		return new OpenViduAndroidAppUser(this.setupAndroidApp(app), app);
+		OpenViduAndroidAppUser android = new OpenViduAndroidAppUser(this.setupAndroidApp(app), app);
+		android.setNetworkChangeCheck(this::androidNetworkOutage);
+		return android;
 	}
 
 	/** A token to join {@link #ROOM} as {@link #ANDROID}, publishing and subscribing */
@@ -2053,6 +2068,64 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 		return serverTrack(ANDROID, source);
 	}
 
+	/**
+	 * The camera that the app publishes again after it reported Reconnected, once
+	 * the server has it, waiting as long as a reconnection of its SDK may last
+	 * ({@link #ANDROID_RECONNECTION_WINDOW}). An app reports Reconnected as soon as
+	 * its Room is connected again, before it publishes again, and an SDK whose
+	 * publisher PeerConnection does not connect after joining again joins once more:
+	 * the native SDK (2.31.0) waits 20 s for it (RTCEngine's
+	 * MAX_ICE_CONNECT_TIMEOUT_MS) and keeps trying for 60 s (MAX_RECONNECT_TIMEOUT).
+	 * In CI run 47635757063 the native app joined again right after the airplane
+	 * mode, as the emulator's Wi-Fi came back, and its new publisher PeerConnection
+	 * never connected: the server got its candidates and no offer for it, so it
+	 * gathered no candidate of its own there. The likely cause is in the SDK:
+	 * PeerConnectionTransport.negotiate is a debounce that cancels the offer in
+	 * progress when another negotiation is requested (joining again requests one,
+	 * and so does the renegotiationneeded event of the new data channels). A
+	 * cancellation that comes while setLocalDescription runs leaves the offer set,
+	 * so the candidates are sent, but never sends the offer, and the next request
+	 * only waits for an answer that never comes. The camera came only with the
+	 * SDK's next join, after the 20 s that the test waited then. Thirty local runs
+	 * never hit it. {@link AndroidResults} lists a camera published under another
+	 * participant than the one that reported Reconnected.
+	 */
+	private TrackInfo androidCameraAfterReconnection(OpenViduAndroidAppUser android) throws Exception {
+		final long start = System.currentTimeMillis();
+		final long deadline = start + ANDROID_RECONNECTION_WINDOW.toMillis();
+		final String reconnectedSid = serverParticipantSid(LK.getParticipant(ROOM, ANDROID).execute().body());
+		while (true) {
+			// The sid and the tracks of one answer: the SDK may join again between two
+			final ParticipantInfo participant = LK.getParticipant(ROOM, ANDROID).execute().body();
+			final String sid = serverParticipantSid(participant);
+			final List<TrackInfo> tracks = participant == null ? List.of() : participant.getTracksList();
+			for (TrackInfo track : tracks) {
+				if (track.getSource() == TrackSource.CAMERA) {
+					if (!Objects.equals(sid, reconnectedSid)) {
+						final String what = "the " + android.app() + " app published its camera again "
+								+ (System.currentTimeMillis() - start) / 1000 + " s after it reported Reconnected, as "
+								+ sid + ", after its SDK joined once more (it had reconnected as " + reconnectedSid
+								+ ")";
+						log.warn("{}", what);
+						AndroidResults.sdkRejoined(what);
+					}
+					return track;
+				}
+			}
+			if (System.currentTimeMillis() > deadline) {
+				Assertions.fail(ANDROID + " has not published its camera again in Room " + ROOM + " "
+						+ ANDROID_RECONNECTION_WINDOW.toSeconds() + " s after the " + android.app()
+						+ " app reported Reconnected (participant " + reconnectedSid + ", now " + sid + "): " + tracks);
+			}
+			Thread.sleep(250);
+		}
+	}
+
+	/** The sid of the participant as the server gave it, or null if it was not in the Room */
+	private static String serverParticipantSid(ParticipantInfo participant) {
+		return participant == null ? null : participant.getSid();
+	}
+
 	/** The participant's published track of the given source, once the server has it */
 	private TrackInfo serverTrack(String identity, TrackSource source) throws Exception {
 		return serverTrack(identity, source.toString(), track -> track.getSource() == source);
@@ -2385,32 +2458,54 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 		};
 	}
 
-	// For executeScript in testapp instance 0, when a test fails: each of its
+	// For executeAsyncScript in testapp instance 0, when a test fails: each of its
 	// PeerConnections (one, or a publisher and a subscriber), with its states, its
-	// transceivers and the media lines of both descriptions (m=, mid, direction,
+	// transceivers, the media lines of both descriptions (m=, mid, direction,
 	// msid, ssrc, rid, rtpmap and extmap), which say what the browser was told to
-	// receive on each m-section
+	// receive on each m-section, and its inbound-rtp stats, which say what it
+	// received on each: in CI runs 47548732714 and 47548743442 Firefox for Android
+	// had no inbound-rtp stats for a video on an m-section that the answer gave
+	// it, and nothing told whether its packets went to another receiver
 	private static final String PEER_CONNECTIONS_SCRIPT = """
+			const done = arguments[arguments.length - 1];
 			const room = window['room_0'];
-			if (!room || !room.engine || !room.engine.pcManager) { return 'no Room in testapp instance 0'; }
+			if (!room || !room.engine || !room.engine.pcManager) { done('no Room in testapp instance 0'); return; }
 			const media = /^(m=|a=(mid|msid|ssrc|ssrc-group|rid|simulcast|rtpmap|extmap|sendrecv|sendonly|recvonly|inactive)[:\\r]?)/;
 			const lines = sdp => (sdp || '').split(/\\r?\\n/).filter(l => media.test(l)).map(l => '    ' + l).join('\\n');
-			const out = [];
-			for (const name of ['publisher', 'subscriber']) {
-				const transport = room.engine.pcManager[name];
-				const pc = transport && (transport.pc || transport._pc);
-				if (!pc) { continue; }
-				out.push(name + ': connection ' + pc.connectionState + ', ICE ' + pc.iceConnectionState
-						+ ', signaling ' + pc.signalingState);
-				pc.getTransceivers().forEach(t => out.push('  transceiver mid ' + t.mid + ' ' + t.direction
-						+ ' (current ' + t.currentDirection + '), receiver track ' + (t.receiver.track && t.receiver.track.id)
-						+ ', sender track ' + (t.sender.track && t.sender.track.id)));
-				out.push('  local description (' + (pc.localDescription && pc.localDescription.type) + '):\\n'
-						+ lines(pc.localDescription && pc.localDescription.sdp));
-				out.push('  remote description (' + (pc.remoteDescription && pc.remoteDescription.type) + '):\\n'
-						+ lines(pc.remoteDescription && pc.remoteDescription.sdp));
-			}
-			return out.join('\\n');
+			(async () => {
+				const out = [];
+				for (const name of ['publisher', 'subscriber']) {
+					const transport = room.engine.pcManager[name];
+					const pc = transport && (transport.pc || transport._pc);
+					if (!pc) { continue; }
+					out.push(name + ': connection ' + pc.connectionState + ', ICE ' + pc.iceConnectionState
+							+ ', signaling ' + pc.signalingState);
+					pc.getTransceivers().forEach(t => out.push('  transceiver mid ' + t.mid + ' ' + t.direction
+							+ ' (current ' + t.currentDirection + '), receiver track ' + (t.receiver.track && t.receiver.track.id)
+							+ ', sender track ' + (t.sender.track && t.sender.track.id)));
+					out.push('  local description (' + (pc.localDescription && pc.localDescription.type) + '):\\n'
+							+ lines(pc.localDescription && pc.localDescription.sdp));
+					out.push('  remote description (' + (pc.remoteDescription && pc.remoteDescription.type) + '):\\n'
+							+ lines(pc.remoteDescription && pc.remoteDescription.sdp));
+					try {
+						const stats = await pc.getStats();
+						const codecs = {};
+						stats.forEach(s => { if (s.type === 'codec') { codecs[s.id] = s.mimeType + ' ' + s.payloadType; } });
+						const inbound = [];
+						stats.forEach(s => {
+							if (s.type === 'inbound-rtp') {
+								inbound.push('    ' + s.kind + ' mid ' + s.mid + ', ssrc ' + s.ssrc + ', '
+										+ (codecs[s.codecId] || 'no codec') + ', packetsReceived ' + s.packetsReceived
+										+ ', framesDecoded ' + s.framesDecoded + ', track ' + s.trackIdentifier);
+							}
+						});
+						out.push('  inbound-rtp stats:' + (inbound.length ? '\\n' + inbound.join('\\n') : ' none'));
+					} catch (e) {
+						out.push('  getStats failed: ' + e);
+					}
+				}
+				done(out.join('\\n'));
+			})();
 			""";
 
 	// For executeAsyncScript in testapp instance 0: the outbound-rtp stats of a
