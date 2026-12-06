@@ -189,7 +189,15 @@ second crash, or any other failure, still fails the test. When a test fails, its
 diagnostics print that crash buffer in full, then the warnings and errors that
 the app's process logged during the whole test (the last 300, where its LiveKit
 SDK reports what went wrong; the last lines of the logcat cover only the seconds
-after the wait that failed), then the last lines of the main logcat.
+after the wait that failed), then the last lines of the main logcat. It also
+saves a screenshot of the emulator in `target/android-screenshots` (uploaded by
+the CI workflow) and logs the views on screen as UiAutomator2 sees them.
+
+Every test waits for the app's status before it touches any of its controls
+(`androidAppOpened`): the first command of an Appium session can reach
+UiAutomator2 before the app's window is in the accessibility tree, and then
+finds none of its views, which happened once in CI to the React Native app's
+URL field, 8 seconds after the app was displayed.
 
 The tests judge the video the app receives by the frames WebRTC decodes (its
 inbound-rtp stats, as for the browsers), not by the frames that reach the app's

@@ -1538,14 +1538,25 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	// Android app helpers
 
 	private OpenViduAndroidAppUser setupAndroidAppUser() throws Exception {
-		OpenViduAndroidAppUser android = new OpenViduAndroidAppUser(this.setupAndroidApp());
-		android.setNetworkChangeCheck(this::androidNetworkOutage);
-		return android;
+		return androidAppOpened(new OpenViduAndroidAppUser(this.setupAndroidApp()));
 	}
 
 	private OpenViduAndroidAppUser setupAndroidAppUser(AndroidApp app) throws Exception {
-		OpenViduAndroidAppUser android = new OpenViduAndroidAppUser(this.setupAndroidApp(app), app);
+		return androidAppOpened(new OpenViduAndroidAppUser(this.setupAndroidApp(app), app));
+	}
+
+	/**
+	 * The app of a new Appium session, once its controls can be found. They exist
+	 * once it writes its status, half a second after it starts, but the session's
+	 * first command can reach UiAutomator2 before the app's window is in the
+	 * accessibility tree, and then finds none of its views: in CI run 47708023804
+	 * the React Native app's url field was not found 8 s after the app was
+	 * displayed, as the session's first command, and its status was half a second
+	 * later. waitUntilStatus asks again until it finds the status.
+	 */
+	private OpenViduAndroidAppUser androidAppOpened(OpenViduAndroidAppUser android) throws Exception {
 		android.setNetworkChangeCheck(this::androidNetworkOutage);
+		android.waitUntilStatus("the app to be open", status -> status.has("state"), ANDROID_WAIT);
 		return android;
 	}
 
@@ -1577,6 +1588,22 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 				status = "unavailable (" + statusError.getMessage() + ")";
 			}
 			log.error("The Android test failed. Status of the Android app: {}", status);
+			// What was on screen, which the status cannot tell when the app's views were
+			// not found
+			try {
+				Files.createDirectories(ANDROID_SCREENSHOTS_DIR);
+				Path screenshot = ANDROID_SCREENSHOTS_DIR.resolve(
+						android.app().toString().replace(' ', '-') + "-app-" + System.currentTimeMillis() + ".png");
+				Files.write(screenshot, android.getDriver().getScreenshotAs(OutputType.BYTES));
+				log.error("Screenshot of the Android emulator: {}", screenshot);
+			} catch (Exception screenshotError) {
+				log.error("No screenshot of the Android emulator: {}", screenshotError.getMessage());
+			}
+			try {
+				log.error("Views on screen, as UiAutomator2 sees them:\n{}", android.getDriver().getPageSource());
+			} catch (Exception sourceError) {
+				log.error("No views on screen from UiAutomator2: {}", sourceError.getMessage());
+			}
 			log.error("Android diagnostics:\n{}", androidDiagnostics(android.app().packageName));
 			discardAndroidEmulator();
 			throw e;
