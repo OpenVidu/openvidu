@@ -42,6 +42,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import livekit.org.webrtc.AudioTrackSink
 import livekit.org.webrtc.RTCStats
 import livekit.org.webrtc.RTCStatsReport
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
     // The last data messages received
     private val dataReceived = ArrayDeque<JSONObject>()
 
-    // From the WebRTC stats: the outbound video layers, and each inbound video by track id
+    // From the WebRTC stats: the outbound video layers, and each inbound video by track sid
     @Volatile
     private var publisherVideoLayers = JSONArray()
 
@@ -383,10 +384,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun collectStats() {
+    private suspend fun collectStats() {
         try {
             room.getPublisherRTCStats { report -> publisherVideoLayers = outboundVideoLayers(report) }
-            room.getSubscriberRTCStats { report -> subscriberVideos = inboundVideos(report) }
+            // Each remote video from the stats of its own receiver, which the SDK reads on its RTC thread
+            // while the PeerConnection is open. Never from its WebRTC track: the SDK disposes the tracks
+            // when it closes its PeerConnections (as when the network goes), before it removes their
+            // publications, and a disposed track throws on every call, which crashed the app
+            val videos = HashMap<String, JSONObject>()
+            room.remoteParticipants.values.forEach { participant ->
+                participant.trackPublications.values.forEach { publication ->
+                    val track = publication.track
+                    if (track is VideoTrack) {
+                        val report = withTimeoutOrNull(STATS_TIMEOUT_MS) { track.getRTCStats() }
+                        // Stats that did not come in time keep the last ones
+                        (if (report != null) inboundVideo(report) else subscriberVideos[publication.sid])
+                            ?.let { videos[publication.sid] = it }
+                    }
+                }
+            }
+            subscriberVideos = videos
         } catch (e: Exception) {
             Log.w(TAG, "Could not get the WebRTC stats", e)
         }
@@ -422,13 +439,13 @@ class MainActivity : ComponentActivity() {
         return layers
     }
 
-    // By the id of the WebRTC track
-    private fun inboundVideos(report: RTCStatsReport): Map<String, JSONObject> {
+    // The inbound-rtp of the stats of one receiver
+    private fun inboundVideo(report: RTCStatsReport): JSONObject? {
         val codecs = codecs(report)
         return report.statsMap.values
-            .filter { it.type == "inbound-rtp" && it.members["kind"] == "video" }
-            .associate {
-                it.members["trackIdentifier"].toString() to JSONObject()
+            .firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "video" }
+            ?.let {
+                JSONObject()
                     .put("codec", codecs[it.members["codecId"]] ?: JSONObject.NULL)
                     .put("decoder", it.member("decoderImplementation"))
                     .put("ssrc", it.member("ssrc"))
@@ -479,10 +496,8 @@ class MainActivity : ComponentActivity() {
                 val json = publicationJson(publication)
                     .put("subscribed", publication.subscribed)
                     .put("streamState", streamStates[publication.sid] ?: JSONObject.NULL)
-                publication.track?.rtcTrack?.id()?.let { id ->
-                    subscriberVideos[id]?.let {
-                        json.put("codec", it.get("codec")).put("decoder", it.get("decoder")).put("inbound", it)
-                    }
+                subscriberVideos[publication.sid]?.let {
+                    json.put("codec", it.get("codec")).put("decoder", it.get("decoder")).put("inbound", it)
                 }
                 trackEventCounts[publication.sid]?.let {
                     json.put("events", countsJson(it))
@@ -664,5 +679,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val TAG = "OpenViduE2E"
+
+        // A receiver whose stats never come cannot leave the stats loop stuck
+        const val STATS_TIMEOUT_MS = 2000L
     }
 }
