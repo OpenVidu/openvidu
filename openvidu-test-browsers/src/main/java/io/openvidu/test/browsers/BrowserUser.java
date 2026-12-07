@@ -99,7 +99,8 @@ public class BrowserUser {
 
 	/**
 	 * Creates the remote session once the endpoint reports ready, retrying once if
-	 * the first attempt dies on a connection error.
+	 * the first attempt dies on a connection error or on a timed-out read of the
+	 * driver behind the endpoint.
 	 */
 	protected static RemoteWebDriver newRemoteWebDriver(URL remoteUrl, Capabilities capabilities, String browser) {
 		waitForRemoteWebDriverReady(remoteUrl, browser);
@@ -107,11 +108,15 @@ public class BrowserUser {
 			return new RemoteWebDriver(remoteUrl, capabilities);
 		} catch (SessionNotCreatedException e) {
 			Throwable connectionError = connectionErrorOf(e);
-			if (connectionError == null) {
+			if (connectionError != null) {
+				log.warn("Creating the remote {} session at {} failed on a connection error ({}: {}), retrying once",
+						browser, remoteUrl, connectionError.getClass().getSimpleName(), connectionError.getMessage());
+			} else if (isDriverReadTimeout(e)) {
+				log.warn("Creating the remote {} session at {} failed on a timed-out read of its driver ({}), retrying once",
+						browser, remoteUrl, e.getRawMessage());
+			} else {
 				throw e;
 			}
-			log.warn("Creating the remote {} session at {} failed on a connection error ({}: {}), retrying once",
-					browser, remoteUrl, connectionError.getClass().getSimpleName(), connectionError.getMessage());
 			sleepQuietly(Duration.ofSeconds(4));
 			waitForRemoteWebDriverReady(remoteUrl, browser);
 			return new RemoteWebDriver(remoteUrl, capabilities);
@@ -165,6 +170,19 @@ public class BrowserUser {
 			byte[] bytes = in.readNBytes(4096);
 			return new String(bytes, StandardCharsets.UTF_8);
 		}
+	}
+
+	/**
+	 * Whether the driver behind the endpoint refused the session because one of its
+	 * reads timed out: the EAGAIN that Rust reports for a socket read whose timeout
+	 * expired. geckodriver gives each adb command of Firefox for Android 2 s to
+	 * answer (mozdevice's read timeout) and does not retry, so an emulator slow to
+	 * clear Firefox's data, push its profile or forward its port refused the session
+	 * with "Resource temporarily unavailable (os error 11)"
+	 */
+	private static boolean isDriverReadTimeout(SessionNotCreatedException error) {
+		String message = error.getRawMessage();
+		return message != null && message.contains("(os error 11)");
 	}
 
 	/**
