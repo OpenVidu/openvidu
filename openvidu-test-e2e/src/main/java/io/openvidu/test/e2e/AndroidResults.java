@@ -73,7 +73,9 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		NETWORK_OUTAGE("network outage waited out", "network outages waited out",
 				"Losses of the emulator's network that an Android app reconnected through, waited out by the test (not failures)"),
 		SDK_REJOIN("extra join of an SDK", "extra joins of an SDK",
-				"Reconnections that an Android app's SDK completed by joining once more, within its own reconnection window (not failures)");
+				"Reconnections that an Android app's SDK completed by joining once more, within its own reconnection window (not failures)"),
+		EMULATOR_REPLACED("emulator replaced", "emulators replaced",
+				"Android emulators replaced before a test because their Wi-Fi did not come up (not failures)");
 
 		private final String one, many, heading;
 
@@ -152,6 +154,14 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	 */
 	public static void sdkRejoined(String rejoin) {
 		notesInTest.add(Map.entry(Note.SDK_REJOIN, rejoin));
+	}
+
+	/**
+	 * The emulator that the test that is running was given had no Wi-Fi network
+	 * after waiting for it, and the test booted a new one, before it did anything
+	 */
+	static void emulatorReplaced(String replacement) {
+		notesInTest.add(Map.entry(Note.EMULATOR_REPLACED, replacement));
 	}
 
 	/** The emulator's system: its Android release and API level */

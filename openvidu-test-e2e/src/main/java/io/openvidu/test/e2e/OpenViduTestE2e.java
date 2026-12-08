@@ -1026,7 +1026,10 @@ public class OpenViduTestE2e {
 	 * turns it off and on) and its logcat is empty. An emulator that stopped
 	 * answering, or that a failed test was using (see
 	 * {@link #discardAndroidEmulator()}), is replaced by a new one, whatever state
-	 * it was left in. {@link #stopAndroidEmulator()} stops it after the tests.
+	 * it was left in, and so is, once, an emulator whose Wi-Fi does not come up:
+	 * in CI run 48128315242 the first emulator of the job, booted in 183 s, had no
+	 * network at all 60 s later, and the next test's emulator had its Wi-Fi in
+	 * 9 s. {@link #stopAndroidEmulator()} stops it after the tests.
 	 */
 	private void prepareAndroidEmulator() throws Exception {
 		boolean reuse = androidEmulatorReusable && isAndroidEmulatorHealthy();
@@ -1046,7 +1049,28 @@ public class OpenViduTestE2e {
 			stopAndroidEmulator();
 			startAndroidEmulator();
 		}
-		useOnlyWifiInAndroidEmulator();
+		try {
+			useOnlyWifiInAndroidEmulator();
+		} catch (AssertionError e) {
+			String replaced = e.getMessage() + " (" + androidWifiState() + "): a new emulator was booted";
+			log.warn(replaced);
+			AndroidResults.emulatorReplaced(replaced);
+			stopAndroidEmulator();
+			startAndroidEmulator();
+			useOnlyWifiInAndroidEmulator();
+		}
+	}
+
+	/** What the emulator says of its Wi-Fi, for the log: cmd wifi status and wlan0 */
+	private String androidWifiState() {
+		try {
+			String state = androidShell("cmd", "wifi", "status") + "\n"
+					+ androidShell("ip", "-brief", "address", "show", "wlan0");
+			state = state.strip().replaceAll("\\s*\\R\\s*", "; ").replaceAll(" {2,}", " ");
+			return state.length() > 600 ? state.substring(0, 600) + "..." : state;
+		} catch (Exception | AssertionError e) {
+			return "its Wi-Fi state could not be read: " + e.getMessage();
+		}
 	}
 
 	/**

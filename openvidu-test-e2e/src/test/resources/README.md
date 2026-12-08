@@ -279,7 +279,11 @@ platform as well as the emulator and Appium):
    "cellular" 10 seconds after joining, then joined again, and the test ran out
    of time). So mobile data is turned off (`svc data disable`) and Android takes
    the Wi-Fi as validated without probing it (`captive_portal_mode` 0). After the
-   reconnection test's airplane mode the Wi-Fi is back in about 4 seconds.
+   reconnection test's airplane mode the Wi-Fi is back in about 4 seconds. An
+   emulator whose Wi-Fi is not up after 60 seconds is replaced by a new one,
+   once, before the test does anything, and the results table lists it: the
+   first emulator of a CI job had no network at all a minute after booting,
+   while the next one had its Wi-Fi in 9 seconds.
    After a failed test the next one boots a new emulator, and the last test
    stops it. The tests are
    skipped on a host without KVM: there the emulator would need tens of minutes
