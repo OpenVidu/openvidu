@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -38,6 +39,7 @@ import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
+import org.openqa.selenium.WebDriverException;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.remote.RemoteWebDriver;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -125,6 +127,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * reconnection 60 s (RTCEngine's MAX_RECONNECT_TIMEOUT)
 	 */
 	private static final Duration ANDROID_RECONNECTION_WINDOW = Duration.ofSeconds(60);
+	/**
+	 * How many times a wait for the testapp to play the app's video moves to the
+	 * video that the app publishes after its SDK joined the Room once more (see
+	 * {@link #waitUntilTestappPlaysAndroidApp(OpenViduTestappUser, OpenViduAndroidAppUser, TrackInfo, Instant)})
+	 */
+	private static final int MAX_REJOIN_RESTARTS = 2;
 
 	// How long a publisher in the emulator must have been sending a layer without
 	// a subscriber receiving it for the test to fail (see
@@ -210,7 +218,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 			// Both browsers play the app's video and audio, and the app plays theirs
 			for (OpenViduTestappUser user : browsers.keySet()) {
-				waitUntilTestappPlaysAndroidApp(user, android, androidVideo);
+				androidVideo = waitUntilTestappPlaysAndroidApp(user, android, androidVideo);
 			}
 			waitUntilAndroidAppPlays(android, browsers.values());
 
@@ -269,9 +277,9 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			chrome.getDriver().findElement(By.id("add-user-btn")).click();
 			connectTestappInstance(chrome, "ChromeUser");
 			waitUntilTestappConnected(chrome, true, 1);
-			TrackInfo androidVideo = androidTrack(TrackSource.CAMERA);
+			TrackInfo androidVideo = waitUntilTestappPlaysAndroidApp(chrome, android,
+					androidTrack(TrackSource.CAMERA));
 			TrackInfo androidAudio = androidTrack(TrackSource.MICROPHONE);
-			waitUntilTestappPlaysAndroidApp(chrome, android, androidVideo);
 
 			// Camera off and on
 			android.setSwitch("camera", false);
@@ -363,6 +371,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 					s -> "CONNECTED".equals(OpenViduAndroidAppUser.state(s))
 							&& s.getAsJsonObject("events").has("Reconnected"),
 					Duration.ofSeconds(60));
+			final Instant rejoinsUntil = Instant.now().plus(ANDROID_RECONNECTION_WINDOW);
 			log.info("The {} app reconnected. Its events: {}", app, status.getAsJsonObject("events"));
 			// The outage brought the emulator a new Wi-Fi network: what the waits from now
 			// on compare with, so that a reconnection over it is not taken for an outage
@@ -372,7 +381,7 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			TrackInfo androidVideo = androidCameraAfterReconnection(android);
 			chrome.getWaiter().until(ExpectedConditions.presenceOfElementLocated(
 					By.cssSelector("video.remote[id*='--" + androidVideo.getSid() + "']")));
-			waitUntilTestappPlaysAndroidApp(chrome, android, androidVideo);
+			waitUntilTestappPlaysAndroidApp(chrome, android, androidVideo, rejoinsUntil);
 			waitUntilAndroidAppPlays(android, List.of("ChromeUser"));
 			Assertions.assertEquals(List.of(ANDROID, "ChromeUser"), participantIdentities(),
 					"Wrong participants in Room " + ROOM + " after the Android app reconnected");
@@ -2266,12 +2275,88 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Waits until the testapp plays the app's video (at ANDROID_MIN_VIDEO_FPS or
-	 * more) and its audio (see waitUntilTestappPlaysAndroidAudio)
+	 * more) and its audio (see waitUntilTestappPlaysAndroidAudio), and returns the
+	 * video track it played: a new one if the app joined the Room once more because
+	 * the emulator lost its network (see the method below)
 	 */
-	private void waitUntilTestappPlaysAndroidApp(OpenViduTestappUser user, OpenViduAndroidAppUser android,
-			TrackInfo androidVideo) throws InterruptedException {
-		waitUntilSubscriberFramesDecodedIncrease(user, testappVideoOf(user, androidVideo), ANDROID_MIN_VIDEO_FPS);
+	private TrackInfo waitUntilTestappPlaysAndroidApp(OpenViduTestappUser user, OpenViduAndroidAppUser android,
+			TrackInfo androidVideo) throws Exception {
+		return waitUntilTestappPlaysAndroidApp(user, android, androidVideo, null);
+	}
+
+	/**
+	 * Same, when the app's SDK may still join the Room once more until
+	 * rejoinsUntil: the end of its reconnection window after an outage that the
+	 * test made.
+	 *
+	 * When the SDK joins once more, the server takes the app's tracks for new ones
+	 * and the testapp drops the video element that the wait reads. If that happens
+	 * before rejoinsUntil, or because the emulator lost its network, the wait moves
+	 * to the video that the app publishes now, up to MAX_REJOIN_RESTARTS times, and
+	 * {@link AndroidResults} lists it. In CI run 47858396911 the native app joined
+	 * once more 11 s after joining, before the test turned the network off: the
+	 * emulator had lost its Wi-Fi on its own for 4 s and the SDK's resume failed
+	 * with ENETUNREACH. The Flutter app did 12 s after it reported Reconnected from
+	 * the test's outage: a second resume that it attempted failed
+	 * (SIGNAL_SOURCE_CLOSE). A join while the emulator kept its network, outside
+	 * such a window, fails the test.
+	 */
+	private TrackInfo waitUntilTestappPlaysAndroidApp(OpenViduTestappUser user, OpenViduAndroidAppUser android,
+			TrackInfo androidVideo, Instant rejoinsUntil) throws Exception {
+		TrackInfo video = androidVideo;
+		for (int restarts = 0;; restarts++) {
+			try {
+				waitUntilSubscriberFramesDecodedIncrease(user, testappVideoOf(user, video), ANDROID_MIN_VIDEO_FPS);
+				break;
+			} catch (AssertionError | WebDriverException e) {
+				TrackInfo now = restarts < MAX_REJOIN_RESTARTS ? androidTrackOrNull(video.getSource()) : null;
+				if (now == null || now.getSid().equals(video.getSid())) {
+					throw e;
+				}
+				final String outage = androidNetworkOutage();
+				if (outage == null && (rejoinsUntil == null || !androidJoinedBefore(rejoinsUntil))) {
+					throw e;
+				}
+				final String what = "the " + android.app() + " app published its " + video.getSource()
+						+ " again as " + now.getSid() + " (it was " + video.getSid() + ") while " + browserName(user)
+						+ " waited to play it, after its SDK joined once more"
+						+ (outage == null ? "" : " because the emulator lost its network (" + outage + ")")
+						+ ", and the wait moved to it";
+				log.warn("{}", what);
+				if (outage == null) {
+					AndroidResults.sdkRejoined(what);
+				} else {
+					AndroidResults.networkOutage(what);
+				}
+				user.getWaiter().until(ExpectedConditions
+						.presenceOfElementLocated(By.cssSelector("video.remote[id*='--" + now.getSid() + "']")));
+				video = now;
+			}
+		}
 		waitUntilTestappPlaysAndroidAudio(user, android);
+		return video;
+	}
+
+	/**
+	 * The app's published track of the given source, once the server has it, or
+	 * null if it has none after WAIT_UNTIL_MAX_MILLIS
+	 */
+	private TrackInfo androidTrackOrNull(TrackSource source) throws Exception {
+		try {
+			return serverTrack(ANDROID, source);
+		} catch (AssertionError none) {
+			return null;
+		}
+	}
+
+	/**
+	 * Whether the app's session in the Room, as the server has it, started before
+	 * the given instant: a new one when its SDK joined once more
+	 */
+	private static boolean androidJoinedBefore(Instant instant) throws IOException {
+		ParticipantInfo participant = LK.getParticipant(ROOM, ANDROID).execute().body();
+		return participant != null && participant.getJoinedAtMs() > 0
+				&& Instant.ofEpochMilli(participant.getJoinedAtMs()).isBefore(instant);
 	}
 
 	/**
