@@ -1954,7 +1954,7 @@ Resources:
                 if [[ "${SubnetProcessor.MediaNodesPrivate}" != "true" ]]; then
                   exit 0
                 fi
-                REGISTRY_VERSION=v3.1.2
+                REGISTRY_VERSION=v3.1.3
                 ARCH="$(dpkg --print-architecture)"
                 curl -fsSL --retry 8 --retry-all-errors --retry-delay 5 -o /tmp/registry.tar.gz \
                   "https://github.com/distribution/distribution/releases/download/${!REGISTRY_VERSION}/registry_${!REGISTRY_VERSION#v}_linux_${!ARCH}.tar.gz"
