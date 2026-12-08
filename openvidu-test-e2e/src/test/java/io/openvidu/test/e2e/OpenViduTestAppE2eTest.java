@@ -68,6 +68,7 @@ import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.WebDriverWait;
 import org.opentest4j.AssertionFailedError;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.testcontainers.containers.GenericContainer;
 
 import com.google.common.collect.ImmutableList;
 import com.google.gson.JsonArray;
@@ -85,6 +86,7 @@ import io.minio.messages.Item;
 import io.openvidu.test.browsers.utils.BrowserNames;
 import io.openvidu.test.browsers.utils.Ffmpeg;
 import livekit.LivekitIngress.IngressInfo;
+import livekit.LivekitIngress.IngressInput;
 import livekit.LivekitIngress.IngressState;
 import livekit.LivekitModels.ConnectionQuality;
 import livekit.LivekitModels.ParticipantInfo;
@@ -7173,6 +7175,96 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		log.info("SRT ingress OPUS");
 		String srtUri = startSrtServer(null, "OPUS");
 		urPullCommon("SRT", srtUri, false, true);
+	}
+
+	@Test
+	@DisplayName("WHIP ingress without transcoding")
+	void whipIngressWithoutTranscodingTest() throws Exception {
+		log.info("WHIP ingress without transcoding");
+		whipIngressCommon(false);
+	}
+
+	@Test
+	@DisplayName("WHIP ingress with transcoding")
+	void whipIngressWithTranscodingTest() throws Exception {
+		log.info("WHIP ingress with transcoding");
+		whipIngressCommon(true);
+	}
+
+	/**
+	 * A WHIP client (ffmpeg) sends H.264 and Opus to a WHIP ingress, and a
+	 * subscriber of the Room plays both. Without transcoding, the ingress service
+	 * only hands the client's offer to the server, which receives the media itself
+	 * and forwards it as it comes: the subscriber gets H.264. With transcoding,
+	 * the ingress service receives the media and publishes it encoded again: the
+	 * subscriber gets the VP8 asked for. When the client ends its WHIP session,
+	 * the participant leaves the Room and the ingress waits for another client.
+	 */
+	private void whipIngressCommon(boolean transcoding) throws Exception {
+		// The identity the testapp gives to the participant of its ingresses
+		final String ingressIdentity = "IngressParticipantIdentity";
+
+		OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		this.addSubscriber(user, false);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches("connected", "RoomEvent", 1);
+		createWhipIngress(user, transcoding, "VP8");
+
+		IngressInfo ingress = waitUntilIngressStatus(IngressState.Status.ENDPOINT_INACTIVE, 10);
+		Assertions.assertEquals(IngressInput.WHIP_INPUT, ingress.getInputType(), "Wrong input type of the ingress");
+		Assertions.assertEquals(transcoding, ingress.getEnableTranscoding(), "Wrong transcoding of the ingress");
+
+		GenericContainer<?> whipPublisher = startWhipPublisher(ingress.getUrl() + "/" + ingress.getStreamKey());
+
+		user.getEventManager().waitUntilEventReaches("trackSubscribed", "ParticipantEvent", 2);
+
+		user.getWaiter().until(ExpectedConditions.numberOfElementsToBe(By.tagName("audio"), 1));
+		Assertions.assertTrue(assertAllElementsHaveTracks(user, "audio", true, false),
+				"HTMLAudioElements were expected to have only one audio track");
+		user.getWaiter().until(ExpectedConditions.numberOfElementsToBe(By.tagName("video"), 1));
+		Assertions.assertTrue(assertAllElementsHaveTracks(user, "video", false, true),
+				"HTMLVideoElements were expected to have only one video track");
+
+		WebElement subscriberVideo = user.getDriver().findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
+		waitUntilVideoLayersNotEmpty(user, subscriberVideo);
+		long bytesReceived = this.getSubscriberVideoBytesReceived(user, subscriberVideo);
+		this.waitUntilSubscriberBytesReceivedIncrease(user, subscriberVideo, bytesReceived);
+		this.waitUntilSubscriberFramesPerSecondNotZero(user, subscriberVideo);
+		this.waitUntilSubscriberFramesDecodedIncrease(user, subscriberVideo);
+		Assertions.assertEquals(transcoding ? "video/VP8" : "video/H264",
+				this.getSubscriberVideoCodec(user, subscriberVideo), "Wrong video codec of the WHIP ingress");
+		this.waitUntilRemoteAudioIsAudible(user, ingressIdentity);
+
+		waitUntilIngressStatus(IngressState.Status.ENDPOINT_PUBLISHING, 10);
+
+		// The client ends its WHIP session and the participant leaves at once. A
+		// session that the DELETE did not end would only end once its ICE connection
+		// timed out, later than this wait
+		stopWhipPublisher(whipPublisher);
+		waitUntilIngressStatus(IngressState.Status.ENDPOINT_INACTIVE, 10);
+		user.getEventManager().waitUntilEventReaches("participantDisconnected", "RoomEvent", 1);
+	}
+
+	/**
+	 * Waits until the only ingress of the deployment has the given status.
+	 *
+	 * @return the ingress
+	 */
+	private IngressInfo waitUntilIngressStatus(IngressState.Status status, int secondsTimeout) throws Exception {
+		final long deadline = System.currentTimeMillis() + secondsTimeout * 1000L;
+		List<IngressInfo> ingresses;
+		do {
+			ingresses = LK_INGRESS.listIngress().execute().body();
+			if (ingresses != null && ingresses.size() == 1 && ingresses.get(0).getState().getStatus() == status) {
+				return ingresses.get(0);
+			}
+			Thread.sleep(250);
+		} while (System.currentTimeMillis() < deadline);
+		return Assertions.fail("No single ingress with status " + status + " after " + secondsTimeout
+				+ " seconds. Ingresses: " + (ingresses == null ? null
+						: ingresses.stream().map(i -> i.getIngressId() + " " + i.getState().getStatus()
+								+ (i.getState().getError().isEmpty() ? "" : " (" + i.getState().getError() + ")"))
+								.toList()));
 	}
 
 	private void urPullCommon(String urlType, String uri, boolean withVideo, boolean withAudio) throws Exception {
