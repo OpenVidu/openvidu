@@ -1227,9 +1227,9 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 	/**
 	 * The connected Room of the testapp instance joined with a single peer
 	 * connection, through /rtc/v1, or with two, through /rtc. Both engines serve
-	 * /rtc/v1. A mediasoup server with openvidu.mediasoup.single_peer_connection
-	 * set to false answers it with a 404, and livekit-client then joins through
-	 * /rtc whatever its option says, which this takes as a failure
+	 * both paths and the client chooses. A server that does not serve /rtc/v1
+	 * answers it with a 404, and livekit-client then joins through /rtc whatever
+	 * its option says, which this takes as a failure
 	 */
 	protected void assertPeerConnections(OpenViduTestappUser user, int instance, boolean single) {
 		final JavascriptExecutor js = (JavascriptExecutor) user.getDriver();
