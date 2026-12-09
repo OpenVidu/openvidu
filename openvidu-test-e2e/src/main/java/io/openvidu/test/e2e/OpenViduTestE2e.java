@@ -595,6 +595,62 @@ public class OpenViduTestE2e {
 	}
 
 	/**
+	 * Starts a WHIP client: ffmpeg's WHIP muxer, sending a test pattern as H.264
+	 * and a 440 Hz tone as Opus until the container is stopped. Returns once its
+	 * WHIP session is established (the offer answered and DTLS connected).
+	 *
+	 * @param whipEndpoint where the client posts its offer: for a WHIP ingress,
+	 *                     its URL, a slash and its stream key
+	 */
+	public GenericContainer<?> startWhipPublisher(String whipEndpoint) {
+		// The WHIP muxer only sends H.264 without B-frames and Opus at 48 kHz in
+		// stereo. It answers a NACK with a retransmission but ignores a PLI (a muxer
+		// cannot ask the encoder for a keyframe), so the video has a keyframe every
+		// second (-g 30 at 30 fps), where a subscriber starts decoding. With libx264
+		// it announces the Baseline profile (profile-level-id 4200xx), not the
+		// Constrained Baseline one of the browsers (42e0xx).
+		// "-loglevel verbose" is what makes it log the line this method waits for
+		String[] ffmpegArgs = { "-hide_banner", "-nostats", "-loglevel", "verbose",
+				"-re", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+				"-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+				"-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-bf", "0", "-g", "30",
+				"-tune", "zerolatency",
+				"-c:a", "libopus", "-ar", "48000", "-ac", "2",
+				"-f", "whip", whipEndpoint };
+
+		// The ffmpeg of the tests (Ffmpeg.IMAGE). Its WHIP muxer (in 8.1 and 9.1)
+		// tries only the first host candidate of the answer and gives up when it is
+		// not UDP ("Protocol tcp is not supported by RTC"); the server lists the
+		// candidates of a WHIP answer by priority, UDP first, since
+		// OpenVidu/openvidu-livekit#37, so its ICE-TCP candidate never comes first.
+		// On the host network, as a client on this machine: the endpoint is the one
+		// the server gives (http://localhost:8085/whip in openvidu-local-deployment),
+		// and the media goes to an ICE candidate of the server or of the ingress
+		// service
+		DockerImages.await(Ffmpeg.IMAGE);
+		GenericContainer<?> whipPublisherContainer = new GenericContainer<>(DockerImageName.parse(Ffmpeg.IMAGE))
+				.withCreateContainerCmdModifier(
+						cmd -> cmd.withName("whip-" + Math.random() * 100000).withEntrypoint("/ffmpeg"))
+				.withCommand(ffmpegArgs)
+				.withNetworkMode("host")
+				.waitingFor(Wait.forLogMessage(".*DTLS handshake is done.*", 1));
+
+		whipPublisherContainer.start();
+		containers.add(whipPublisherContainer);
+
+		return whipPublisherContainer;
+	}
+
+	/**
+	 * Stops a WHIP client the way a client ends its stream: ffmpeg gets a SIGTERM
+	 * and deletes its WHIP session (HTTP DELETE) before it exits.
+	 */
+	public void stopWhipPublisher(GenericContainer<?> whipPublisherContainer) {
+		DockerClientFactory.instance().client().stopContainerCmd(whipPublisherContainer.getContainerId())
+				.withTimeout(10).exec();
+	}
+
+	/**
 	 * The host address that host.docker.internal resolves to inside containers
 	 * created with host-gateway: the gateway of Docker's default bridge network.
 	 */

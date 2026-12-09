@@ -195,7 +195,7 @@
         <mat-label>Input Type</mat-label>
         <mat-select [(value)]="inputTypeSelected">
           @for (inputType of INGRESS_INPUT_TYPES; track inputType) {
-            <mat-option [value]="inputType.value">
+            <mat-option [value]="inputType.value" [id]="'mat-option-' + inputType.viewValue">
               {{inputType.viewValue}}
             </mat-option>
           }

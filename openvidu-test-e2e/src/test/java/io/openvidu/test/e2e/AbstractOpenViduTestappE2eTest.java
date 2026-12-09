@@ -882,6 +882,33 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 		Thread.sleep(300);
 	}
 
+	/**
+	 * Creates a WHIP ingress from the Room API dialog. With transcoding, the
+	 * ingress service decodes what the WHIP client sends and publishes it as a
+	 * single layer of {@code codec}. Without it, the server receives the client's
+	 * media itself and publishes it as it comes, so {@code codec} is not used.
+	 */
+	protected void createWhipIngress(OpenViduTestappUser user, boolean transcoding, String codec)
+			throws InterruptedException {
+		if (!user.getDriver().findElements(By.id("close-dialog-btn")).isEmpty()) {
+			this.waitAndClick(user, "#close-dialog-btn");
+			Thread.sleep(300);
+		}
+		user.getDriver().findElement(By.xpath("//button[contains(@title,'Room API')]")).click();
+		this.selectMatOption(user, "#ingress-input-type-select", "WHIP");
+		if (transcoding) {
+			// The checkbox is disabled until the input type is WHIP
+			this.waitAndClick(user, "#ingress-transcoding");
+			Thread.sleep(300);
+			this.waitAndClick(user, "#ingress-simulcast");
+			Thread.sleep(300);
+			this.selectMatOption(user, "#ingress-video-codec-select", codec.toUpperCase());
+		}
+		this.waitAndClick(user, "#create-ingress-api-btn");
+		this.waitAndClick(user, "#close-dialog-btn");
+		Thread.sleep(300);
+	}
+
 	protected void setPublisherSimulcastLayersAndResolution(OpenViduTestappUser user, int numberOfUser,
 			String simulcastLayerName, Integer width, Integer height) throws InterruptedException {
 		this.waitAndClick(user, "#room-options-btn-" + numberOfUser);
