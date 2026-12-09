@@ -618,9 +618,11 @@ public class OpenViduTestE2e {
 				"-c:a", "libopus", "-ar", "48000", "-ac", "2",
 				"-f", "whip", whipEndpoint };
 
-		// The ffmpeg of the tests (Ffmpeg.IMAGE), not the one of RTSP_SERVER_IMAGE:
-		// the WHIP muxer of ffmpeg 8.1 gives up when the first candidate of the answer
-		// is not UDP, and the Pion engine lists its ICE-TCP candidate first.
+		// The ffmpeg of the tests (Ffmpeg.IMAGE). Its WHIP muxer (in 8.1 and 9.1)
+		// tries only the first host candidate of the answer and gives up when it is
+		// not UDP ("Protocol tcp is not supported by RTC"); the server lists the
+		// candidates of a WHIP answer by priority, UDP first, since
+		// OpenVidu/openvidu-livekit#37, so its ICE-TCP candidate never comes first.
 		// On the host network, as a client on this machine: the endpoint is the one
 		// the server gives (http://localhost:8085/whip in openvidu-local-deployment),
 		// and the media goes to an ICE candidate of the server or of the ingress
