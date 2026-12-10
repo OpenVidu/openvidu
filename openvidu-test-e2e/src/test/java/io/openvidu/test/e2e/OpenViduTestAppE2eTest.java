@@ -217,7 +217,14 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.disableSinglePeerConnection(chromeUser, 0);
 		this.addPublisher(chromeUser, true, false, false, false, true, true, null, null, null);
 		this.disableSinglePeerConnection(chromeUser, 1);
-		chromeUser.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		// TestParticipant1 joins once TestParticipant0 has published its camera. Both
+		// capture the same fake camera of the page, and the first capture fixes its
+		// resolution: a later one that asks for more gets that one. Had the 640x480 of
+		// TestParticipant1 come first, TestParticipant0 would publish 640x480 too, two
+		// simulcast layers instead of three
+		this.connectInstance(chromeUser, 0);
+		chromeUser.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2);
+		this.connectInstance(chromeUser, 1);
 		chromeUser.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
 		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
 		this.assertPeerConnections(chromeUser, 0, false);
