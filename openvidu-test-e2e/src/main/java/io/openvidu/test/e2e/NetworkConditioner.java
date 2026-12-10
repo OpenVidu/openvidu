@@ -479,13 +479,14 @@ public class NetworkConditioner {
 	}
 
 	/**
-	 * Limit the UDP that reaches {@code targetContainer}, which for a bridged
-	 * browser is all the media the SFU sends it, to {@code rateKbit} kbit/s behind
-	 * a queue of 50 packets, as at a congested downlink. 0 removes the limit. netem
-	 * only shapes what an interface sends, so the limit goes on the host side of
-	 * the container's veth, and it goes away with the container. The first call
-	 * installs it and the next ones change its rate, keeping its queue. Returns the
-	 * statistics of the veth's qdiscs before the change.
+	 * Limit the UDP that reaches {@code targetContainer} from the SFU's media ports,
+	 * which for a bridged browser is all the media the SFU sends it, to
+	 * {@code rateKbit} kbit/s behind a queue of 50 packets, as at a congested
+	 * downlink. 0 removes the limit. netem only shapes what an interface sends, so
+	 * the limit goes on the host side of the container's veth, and it goes away
+	 * with the container. The first call installs it and the next ones change its
+	 * rate, keeping its queue. Returns the statistics of the veth's qdiscs before
+	 * the change.
 	 */
 	public static String limitInboundUdp(String targetContainer, int rateKbit) {
 		log.info("Limiting the UDP that reaches container {} to {} kbit/s", targetContainer, rateKbit);
@@ -493,11 +494,12 @@ public class NetworkConditioner {
 	}
 
 	/**
-	 * Limit the UDP that {@code targetContainer} sends, which for a bridged browser
-	 * is all the media it publishes, to {@code rateKbit} kbit/s behind a queue of 50
-	 * packets, as at a congested uplink. 0 removes the limit. It goes on the
-	 * container's own eth0 and away with the container. Returns the statistics of
-	 * eth0's qdiscs before the change.
+	 * Limit the UDP that {@code targetContainer} sends to the SFU's media ports,
+	 * which for a bridged browser is all the media it publishes, to
+	 * {@code rateKbit} kbit/s behind a queue of 50 packets, as at a congested
+	 * uplink. 0 removes the limit. It goes on the container's own eth0 and away
+	 * with the container. Returns the statistics of eth0's qdiscs before the
+	 * change.
 	 */
 	public static String limitOutboundUdp(String targetContainer, int rateKbit) {
 		log.info("Limiting the UDP that container {} sends to {} kbit/s", targetContainer, rateKbit);
@@ -505,11 +507,12 @@ public class NetworkConditioner {
 	}
 
 	/**
-	 * Drop {@code lossPercent}% of the UDP that reaches {@code targetContainer},
-	 * which for a bridged browser is all the media, retransmissions and RTCP the
-	 * SFU sends it, each packet independently. 0 removes the loss. Same mechanism
-	 * as {@link #limitInboundUdp}: a loss and a limit replace each other. Returns
-	 * the statistics of the veth's qdiscs before the change.
+	 * Drop {@code lossPercent}% of the UDP that reaches {@code targetContainer} from
+	 * the SFU's media ports, which for a bridged browser is all the media,
+	 * retransmissions and RTCP the SFU sends it, each packet independently. 0
+	 * removes the loss. Same mechanism as {@link #limitInboundUdp}: a loss and a
+	 * limit replace each other. Returns the statistics of the veth's qdiscs before
+	 * the change.
 	 */
 	public static String loseInboundUdp(String targetContainer, int lossPercent) {
 		log.info("Dropping {}% of the UDP that reaches container {}", lossPercent, targetContainer);
@@ -517,7 +520,9 @@ public class NetworkConditioner {
 	}
 
 	// The netem of the UDP that reaches the container, on the host side of its veth,
-	// or of the UDP that it sends, on its eth0; none when netem is null
+	// or of the UDP that it sends, on its eth0; none when netem is null. Only the UDP
+	// from or to the SFU's media ports goes through it: Chrome downloads tens of
+	// megabytes over QUIC a few seconds after it starts, which would share the netem
 	private static String impairUdp(String targetContainer, boolean inbound, String netem) {
 		String veth = "eth0";
 		if (inbound) {
@@ -533,10 +538,23 @@ public class NetworkConditioner {
 				: "tc qdisc change" + dev + qdisc + " 2>/dev/null || { tc qdisc add" + dev
 						+ " root handle 1: prio bands 3 priomap" + " 1".repeat(16) + " && tc qdisc add" + dev + qdisc
 						+ " && tc filter add" + dev + " parent 1: protocol ip prio 1 u32 match ip protocol 17 0xff"
-						+ " flowid 1:3; }";
+						+ " match ip " + (inbound ? "sport " : "dport ") + sfuPortBlock() + " flowid 1:3; }";
 		log.info("netem {} on {} of container {}", netem == null ? "removed" : netem, veth, targetContainer);
 		final String script = "tc -s qdisc show" + dev + " && " + change;
 		return inbound ? hostNettools(script) : nettools(targetContainer, "sh", "-c '" + script + "'");
+	}
+
+	// "<value> <mask>" of the smallest aligned block of ports that holds
+	// SFU_RTC_PORT_RANGE, for a u32 filter
+	private static String sfuPortBlock() {
+		final String[] range = SFU_RTC_PORT_RANGE.split("-");
+		final int first = Integer.parseInt(range[0]);
+		final int last = Integer.parseInt(range[1]);
+		int mask = 0xffff;
+		while ((first & mask) != (last & mask)) {
+			mask = (mask << 1) & 0xffff;
+		}
+		return (first & mask) + " 0x" + Integer.toHexString(mask);
 	}
 
 	// Runs a script in the host's network namespace through the nettools image
