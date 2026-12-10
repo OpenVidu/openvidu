@@ -488,20 +488,39 @@ public class NetworkConditioner {
 	 * statistics of the veth's qdiscs before the change.
 	 */
 	public static String limitInboundUdp(String targetContainer, int rateKbit) {
+		log.info("Limiting the UDP that reaches container {} to {} kbit/s", targetContainer, rateKbit);
+		return impairInboundUdp(targetContainer, rateKbit == 0 ? null : "rate " + rateKbit + "kbit limit 50");
+	}
+
+	/**
+	 * Drop {@code lossPercent}% of the UDP that reaches {@code targetContainer},
+	 * which for a bridged browser is all the media, retransmissions and RTCP the
+	 * SFU sends it, each packet independently. 0 removes the loss. Same mechanism
+	 * as {@link #limitInboundUdp}: a loss and a limit replace each other. Returns
+	 * the statistics of the veth's qdiscs before the change.
+	 */
+	public static String loseInboundUdp(String targetContainer, int lossPercent) {
+		log.info("Dropping {}% of the UDP that reaches container {}", lossPercent, targetContainer);
+		return impairInboundUdp(targetContainer, lossPercent == 0 ? null : "loss " + lossPercent + "%");
+	}
+
+	// The netem of the UDP that reaches the container, on the host side of its veth,
+	// or none when netem is null
+	private static String impairInboundUdp(String targetContainer, String netem) {
 		final String ifindex = nettools(targetContainer, "cat", "/sys/class/net/eth0/iflink").trim();
 		final String veth = hostNettools("ip -o link | grep \"^" + ifindex + ": \" | cut -d: -f2 | cut -d@ -f1").trim();
 		if (!ifindex.matches("\\d+") || !veth.matches("veth\\w+")) {
 			throw new IllegalStateException("No veth found for " + targetContainer + ": " + ifindex + " / " + veth);
 		}
 		final String dev = " dev " + veth;
-		final String netem = " parent 1:3 handle 30: netem rate " + rateKbit + "kbit limit 50";
-		final String change = rateKbit == 0 ? "tc qdisc del" + dev + " root"
-				: "tc qdisc change" + dev + netem + " 2>/dev/null || { tc qdisc add" + dev
-						+ " root handle 1: prio bands 3 priomap" + " 1".repeat(16) + " && tc qdisc add" + dev + netem
+		final String qdisc = " parent 1:3 handle 30: netem " + netem;
+		final String change = netem == null ? "tc qdisc del" + dev + " root"
+				: "tc qdisc change" + dev + qdisc + " 2>/dev/null || { tc qdisc add" + dev
+						+ " root handle 1: prio bands 3 priomap" + " 1".repeat(16) + " && tc qdisc add" + dev + qdisc
 						+ " && tc filter add" + dev + " parent 1: protocol ip prio 1 u32 match ip protocol 17 0xff"
 						+ " flowid 1:3; }";
-		log.info("Limiting the UDP that reaches container {} (host side {}) to {} kbit/s", targetContainer, veth,
-				rateKbit);
+		log.info("netem {} on the host side {} of container {}", netem == null ? "removed" : netem, veth,
+				targetContainer);
 		return hostNettools("tc -s qdisc show" + dev + " && " + change);
 	}
 

@@ -145,7 +145,14 @@ export class VideoTrackComponent extends TrackComponent {
           });
         }
         if (report.type === 'inbound-rtp') {
-          const reportTyped = report as RTCInboundRtpStreamStats;
+          // The loss and repair counters too. packetsLost counts every packet
+          // missing from the media stream, even when a retransmission repaired
+          // it later, and retransmittedPacketsReceived the packets that came on
+          // the retransmission (RTX) stream
+          const reportTyped = report as RTCInboundRtpStreamStats & {
+            retransmittedPacketsReceived?: number;
+            totalFreezesDuration?: number;
+          };
           videoLayers.push({
             codecId: reportTyped.codecId,
             ssrc: reportTyped.ssrc,
@@ -160,7 +167,14 @@ export class VideoTrackComponent extends TrackComponent {
             bytesReceived: reportTyped.bytesReceived,
             framesPerSecond: reportTyped.framesPerSecond,
             freezeCount: reportTyped.freezeCount,
+            totalFreezesDuration: reportTyped.totalFreezesDuration,
             pauseCount: reportTyped.pauseCount,
+            packetsReceived: reportTyped.packetsReceived,
+            packetsLost: reportTyped.packetsLost,
+            retransmittedPacketsReceived:
+              reportTyped.retransmittedPacketsReceived,
+            nackCount: reportTyped.nackCount,
+            pliCount: reportTyped.pliCount,
           });
         }
       });

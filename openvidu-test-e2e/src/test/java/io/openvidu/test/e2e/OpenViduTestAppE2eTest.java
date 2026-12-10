@@ -30,6 +30,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.Callable;
@@ -4533,23 +4534,227 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	private void waitUntilSubscribersDecode1280(OpenViduTestappUser user, int seconds, String when)
 			throws InterruptedException {
 		final long start = System.currentTimeMillis();
-		final long deadline = start + seconds * 1000L;
 		for (int i = 0; i < 2; i++) {
-			final WebElement video = user.getDriver()
-					.findElement(By.cssSelector("#openvidu-instance-" + i + " video.remote"));
-			JsonObject layer;
-			boolean decodes1280;
-			do {
-				Thread.sleep(1000);
-				layer = this.getSubscriberVideoLayer(user, video);
-				decodes1280 = getLayerCounter(layer, "frameWidth") == 1280
-						&& getLayerCounter(layer, "framesPerSecond") > 0;
-			} while (!decodes1280 && System.currentTimeMillis() < deadline);
-			Assertions.assertTrue(decodes1280, "TestParticipant" + i + " did not decode 1280x720 within " + seconds
-					+ " s " + when + ". " + describeSubscriberVideoLayer(layer));
-			log.info("TestParticipant{} decodes 1280x720 {} s {}", i, (System.currentTimeMillis() - start) / 1000,
-					when);
+			this.waitUntilSubscriberDecodes1280(user, i, "TestParticipant" + i, start, seconds, when);
 		}
+	}
+
+	// The remote video of the testapp instance decodes 1280x720 before start +
+	// seconds
+	private void waitUntilSubscriberDecodes1280(OpenViduTestappUser user, int instance, String name, long start,
+			int seconds, String when) throws InterruptedException {
+		final long deadline = start + seconds * 1000L;
+		final WebElement video = user.getDriver()
+				.findElement(By.cssSelector("#openvidu-instance-" + instance + " video.remote"));
+		JsonObject layer;
+		boolean decodes1280;
+		do {
+			Thread.sleep(1000);
+			layer = this.getSubscriberVideoLayer(user, video);
+			decodes1280 = getLayerCounter(layer, "frameWidth") == 1280 && getLayerCounter(layer, "framesPerSecond") > 0;
+		} while (!decodes1280 && System.currentTimeMillis() < deadline);
+		Assertions.assertTrue(decodes1280, name + " did not decode 1280x720 within " + seconds + " s " + when + ". "
+				+ describeSubscriberVideoLayer(layer));
+		log.info("{} decodes 1280x720 {} s {}", name, (System.currentTimeMillis() - start) / 1000, when);
+	}
+
+	/**
+	 * Retransmissions repair the video of a subscriber whose downlink loses
+	 * packets. One bridged Chrome publishes a 640x480 video without simulcast, and
+	 * another one subscribes to it twice, with a single peer connection and with
+	 * two, and loses 5% of the UDP it receives for 30 s, retransmissions included.
+	 * Each subscriber must ask for the lost packets (NACK), get them retransmitted,
+	 * and keep decoding at least 80% of the frames it decoded before the loss,
+	 * with 2 key frames at most. Without retransmissions a lost packet breaks its
+	 * frame and every frame after it until the next key frame, which the
+	 * subscriber has to ask for: with the retransmissions dropped as well, both
+	 * subscribers decoded about 1 frame per second during the loss, with 6 or 7
+	 * key frames. More loss would not prove more: on Pion, LiveKit takes repeated
+	 * NACKs (over 8% of the packets within 2 s) as congestion and lowers its
+	 * estimate of the subscriber's bandwidth, which can pause the video.
+	 */
+	@Test
+	@DisplayName("Subscriber video repaired under downlink loss")
+	void subscriberVideoRepairedUnderDownlinkLossTest() throws Exception {
+		final String livekitUrl = prepareNetemBrowsers();
+		final String roomName = "DownlinkLoss" + System.currentTimeMillis();
+		final OpenViduTestappUser publisher = setupNetemBrowserUser(livekitUrl);
+		this.addOnlyPublisherVideo(publisher, false, false, false);
+		this.setParticipantAndRoomName(publisher, 0, "Publisher", roomName);
+		final OpenViduTestappUser subscriber = setupNetemBrowserUser(livekitUrl);
+		for (int i = 0; i < 2; i++) {
+			this.addSubscriber(subscriber, false);
+			this.setParticipantAndRoomName(subscriber, i, "Subscriber" + i, roomName);
+		}
+		this.disableSinglePeerConnection(subscriber, 1);
+		publisher.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
+		subscriber.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		final WebElement[] videos = new WebElement[2];
+		for (int i = 0; i < 2; i++) {
+			subscriber.getEventManager().waitUntilEventReaches(i, "trackSubscribed", "ParticipantEvent", 1);
+			this.assertPeerConnections(subscriber, i, i == 0);
+			videos[i] = subscriber.getDriver().findElement(By.cssSelector("#openvidu-instance-" + i + " video.remote"));
+			this.waitUntilSubscriberFramesPerSecondNotZero(subscriber, videos[i]);
+		}
+
+		final JsonObject[] before = this.sampleSubscriberVideos(subscriber, videos);
+		Thread.sleep(10000);
+		final JsonObject[] lossStart = this.sampleSubscriberVideos(subscriber, videos);
+		final String browser = getNetemContainerName(subscriber);
+		NetworkConditioner.loseInboundUdp(browser, 5);
+		final JsonObject[] lossApplied = this.sampleSubscriberVideos(subscriber, videos);
+		Thread.sleep(30000);
+		final JsonObject[] lossEnd = this.sampleSubscriberVideos(subscriber, videos);
+		final String lossStats = NetworkConditioner.loseInboundUdp(browser, 0);
+		log.info("Downlink loss statistics: {}", lossStats);
+		Assertions.assertTrue(lossStats.matches(".*dropped [1-9].*"),
+				"The loss dropped no packet, so the media did not go through it: " + lossStats);
+
+		final String[] summaries = new String[2];
+		for (int i = 0; i < 2; i++) {
+			summaries[i] = String.format(Locale.ROOT,
+					"Subscriber with %s: %.1f fps decoded before the loss and %.1f during it. During it: %d packets"
+							+ " received, %d lost (packetsLost counts the repaired ones too), %d NACKs, %d"
+							+ " retransmissions received, %d key frames decoded, %d freezes (%.2f s). %s",
+					i == 0 ? "a single peer connection" : "two peer connections",
+					this.decodedFramesPerSecond(before[i], lossStart[i]),
+					this.decodedFramesPerSecond(lossApplied[i], lossEnd[i]),
+					this.layerDelta(lossApplied[i], lossEnd[i], "packetsReceived"),
+					this.layerDelta(lossApplied[i], lossEnd[i], "packetsLost"),
+					this.layerDelta(lossApplied[i], lossEnd[i], "nackCount"),
+					this.layerDelta(lossApplied[i], lossEnd[i], "retransmittedPacketsReceived"),
+					this.layerDelta(lossApplied[i], lossEnd[i], "keyFramesDecoded"),
+					this.layerDelta(lossApplied[i], lossEnd[i], "freezeCount"),
+					this.freezesDuration(lossEnd[i]) - this.freezesDuration(lossApplied[i]),
+					describeSubscriberVideoLayer(lossEnd[i]));
+			log.info(summaries[i]);
+		}
+		for (int i = 0; i < 2; i++) {
+			Assertions.assertTrue(this.layerDelta(lossApplied[i], lossEnd[i], "packetsLost") > 0,
+					"The loss did not reach this subscriber. " + summaries[i]);
+			Assertions.assertTrue(this.layerDelta(lossApplied[i], lossEnd[i], "nackCount") > 0,
+					"The subscriber asked for no retransmission. " + summaries[i]);
+			Assertions.assertTrue(this.layerDelta(lossApplied[i], lossEnd[i], "retransmittedPacketsReceived") > 0,
+					"The subscriber got no retransmission. " + summaries[i]);
+			Assertions.assertTrue(this.layerDelta(lossApplied[i], lossEnd[i], "keyFramesDecoded") <= 2,
+					"The subscriber needed key frames to recover from the loss. " + summaries[i]);
+			Assertions.assertTrue(
+					this.decodedFramesPerSecond(lossApplied[i], lossEnd[i]) >= 0.8
+							* this.decodedFramesPerSecond(before[i], lossStart[i]),
+					"The subscriber decoded less than 80% of the frames it decoded before the loss. " + summaries[i]);
+		}
+	}
+
+	private double freezesDuration(JsonObject layer) {
+		final JsonElement element = layer.get("totalFreezesDuration");
+		return element == null || element.isJsonNull() ? 0 : element.getAsDouble();
+	}
+
+	/**
+	 * A subscriber behind a limited downlink does not degrade the video of the
+	 * others. One bridged Chrome publishes 720p simulcast video with dynacast and
+	 * subscribes to it, and another one subscribes to it behind a limit of 500
+	 * kbit/s on the UDP it receives, for 30 s. The limited subscriber must stop
+	 * decoding 1280x720, and the other one keep decoding it meanwhile. Pion pauses
+	 * the limited subscriber's video instead of giving it a lower layer: LiveKit
+	 * takes the repeated NACKs as congestion and commits a channel capacity of 0.
+	 */
+	@Test
+	@DisplayName("Limited subscriber does not degrade the others")
+	void limitedSubscriberDoesNotDegradeOthersTest() throws Exception {
+		final String livekitUrl = prepareNetemBrowsers();
+		final String roomName = "LimitedSubscriber" + System.currentTimeMillis();
+		final OpenViduTestappUser user = setupNetemBrowserUser(livekitUrl);
+		this.addPublisher(user, false, true, true, false, false, true, 1280, 720, null);
+		this.addSubscriber(user, false);
+		final OpenViduTestappUser limited = setupNetemBrowserUser(livekitUrl);
+		this.addSubscriber(limited, false);
+		this.setParticipantAndRoomName(user, 0, "Publisher", roomName);
+		this.setParticipantAndRoomName(user, 1, "Subscriber", roomName);
+		this.setParticipantAndRoomName(limited, 0, "LimitedSubscriber", roomName);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		limited.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
+		limited.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 1);
+		final long start = System.currentTimeMillis();
+		this.waitUntilSubscriberDecodes1280(user, 1, "Subscriber", start, 60, "before the limit");
+		this.waitUntilSubscriberDecodes1280(limited, 0, "LimitedSubscriber", start, 60, "before the limit");
+
+		final WebElement video = user.getDriver().findElement(By.cssSelector("#openvidu-instance-1 video.remote"));
+		final WebElement limitedVideo = limited.getDriver()
+				.findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
+		final String browser = getNetemContainerName(limited);
+		final JsonObject limitStart = this.getSubscriberVideoLayer(user, video);
+		NetworkConditioner.limitInboundUdp(browser, 500);
+		final long limitEnd = System.currentTimeMillis() + 30000;
+		final List<String> degraded = new ArrayList<>();
+		int samples = 0;
+		JsonObject layer = limitStart;
+		while (System.currentTimeMillis() < limitEnd) {
+			Thread.sleep(1000);
+			layer = this.getSubscriberVideoLayer(user, video);
+			samples++;
+			if (getLayerCounter(layer, "frameWidth") != 1280 || getLayerCounter(layer, "framesPerSecond") <= 0) {
+				degraded.add(describeStat(getLayerCounter(layer, "frameWidth")) + "@"
+						+ describeStat(getLayerCounter(layer, "framesPerSecond")) + "fps");
+			}
+		}
+		final JsonObject limitedLayer = this.getSubscriberVideoLayer(limited, limitedVideo);
+		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
+		log.info("Downlink limit statistics: {}", limitStats);
+		Assertions.assertTrue(limitStats.matches(".*dropped [1-9].*"),
+				"The limit dropped no packet, so the media did not go through it: " + limitStats);
+
+		final String summary = "The other subscriber was degraded in " + degraded.size() + " of " + samples
+				+ " samples " + degraded + ", decoding " + this.layerDelta(limitStart, layer, "framesDecoded")
+				+ " frames (" + this.layerDelta(limitStart, layer, "keyFramesDecoded") + " key frames, "
+				+ this.layerDelta(limitStart, layer, "freezeCount") + " freezes) during the limit. Limited subscriber: "
+				+ describeSubscriberVideoLayer(limitedLayer);
+		log.info(summary);
+		Assertions.assertFalse(
+				getLayerCounter(limitedLayer, "frameWidth") == 1280
+						&& getLayerCounter(limitedLayer, "framesPerSecond") > 0,
+				"The limited subscriber still decodes 1280x720, so the limit did not reach it. " + summary);
+		Assertions.assertTrue(samples >= 15 && degraded.size() * 10 <= samples,
+				"The other subscriber did not decode 1280x720 in more than 10% of the samples. " + summary);
+	}
+
+	private void setParticipantAndRoomName(OpenViduTestappUser user, int instance, String participantName,
+			String roomName) {
+		WebElement participantNameInput = user.getDriver().findElement(By.id("participant-name-input-" + instance));
+		participantNameInput.clear();
+		participantNameInput.sendKeys(participantName);
+		WebElement roomNameInput = user.getDriver().findElement(By.id("room-name-input-" + instance));
+		roomNameInput.clear();
+		roomNameInput.sendKeys(roomName);
+	}
+
+	// The stats of the remote video of each element, read one after the other
+	private JsonObject[] sampleSubscriberVideos(OpenViduTestappUser user, WebElement[] videos) {
+		final JsonObject[] layers = new JsonObject[videos.length];
+		for (int i = 0; i < videos.length; i++) {
+			layers[i] = this.getSubscriberVideoLayer(user, videos[i]);
+			layers[i].addProperty("sampledAtMs", System.currentTimeMillis());
+		}
+		return layers;
+	}
+
+	// How much a counter of the layer grew between two samples, or -1 if the
+	// second one lacks it. A counter that the first one lacks starts at 0: Chrome
+	// reports retransmittedPacketsReceived once the first retransmission arrives,
+	// which with Pion can be during the loss. Not getLayerCounter, whose -1 means
+	// absent: packetsLost goes below 0 when retransmissions bring duplicates
+	private long layerDelta(JsonObject from, JsonObject to, String field) {
+		final JsonElement a = from.get(field);
+		final JsonElement b = to.get(field);
+		if (b == null || b.isJsonNull()) {
+			return -1;
+		}
+		return b.getAsLong() - (a == null || a.isJsonNull() ? 0 : a.getAsLong());
+	}
+
+	private double decodedFramesPerSecond(JsonObject from, JsonObject to) {
+		return this.layerDelta(from, to, "framesDecoded") * 1000.0 / this.layerDelta(from, to, "sampledAtMs");
 	}
 
 	@Test
