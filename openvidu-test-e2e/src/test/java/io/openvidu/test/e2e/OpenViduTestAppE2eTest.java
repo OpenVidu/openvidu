@@ -678,16 +678,20 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	// Holds the current impairment for `holdMillis` and records, for that loss
-	// step, the WORST quality each participant reported at any point during it.
+	// step, the WORST quality each participant reported at any point during it,
+	// and the publisher's qualities reported for the first time during it.
 	private void holdAndRecordWorstQuality(OpenViduTestappUser publisher, OpenViduTestappUser subscriber,
 			long holdMillis, int lossPct, Map<Integer, ConnectionQuality> publisherQuality,
-			Map<Integer, ConnectionQuality> subscriberQuality) throws InterruptedException {
+			Map<Integer, ConnectionQuality> subscriberQuality, Map<ConnectionQuality, Integer> publisherFirstReported)
+			throws InterruptedException {
 		final long sampleIntervalMillis = 1000;
 		final long deadline = System.currentTimeMillis() + holdMillis;
 		ConnectionQuality worstPublisher = null;
 		ConnectionQuality worstSubscriber = null;
 		do {
-			worstPublisher = worstQuality(worstPublisher, latestConnectionQuality(publisher, 0, "PunchbagUser"));
+			final ConnectionQuality publisherNow = latestConnectionQuality(publisher, 0, "PunchbagUser");
+			noteFirstReported(publisherFirstReported, publisherNow, lossPct);
+			worstPublisher = worstQuality(worstPublisher, publisherNow);
 			worstSubscriber = worstQuality(worstSubscriber, latestConnectionQuality(subscriber, 0, "RegularUser"));
 			Thread.sleep(sampleIntervalMillis);
 		} while (System.currentTimeMillis() < deadline);
@@ -695,21 +699,34 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		subscriberQuality.put(lossPct, worstSubscriber);
 	}
 
-	// First loss% (ascending) at which the recorded quality equals `level`, or -1
-	// if never reached.
-	private static int firstLossReaching(Map<Integer, ConnectionQuality> observed, ConnectionQuality level) {
-		for (Entry<Integer, ConnectionQuality> e : observed.entrySet()) {
-			if (e.getValue() == level) {
-				return e.getKey();
-			}
+	// Notes the loss% at which a quality is reported for the first time. The map
+	// keeps its qualities in the order they were first reported.
+	private static void noteFirstReported(Map<ConnectionQuality, Integer> firstReported, ConnectionQuality quality,
+			int lossPct) {
+		if (quality != null) {
+			firstReported.putIfAbsent(quality, lossPct);
 		}
-		return -1;
+	}
+
+	// Loss% at which `level` was reported for the first time, or -1 if it never
+	// was. The worst quality of each loss step does not tell: a participant that
+	// goes from EXCELLENT to GOOD and then to POOR within one step did report GOOD.
+	private static int firstLossReaching(Map<ConnectionQuality, Integer> firstReported, ConnectionQuality level) {
+		return firstReported.getOrDefault(level, -1);
+	}
+
+	// Whether both qualities were reported, `earlier` for the first time before
+	// `later`.
+	private static boolean firstReportedBefore(Map<ConnectionQuality, Integer> firstReported,
+			ConnectionQuality earlier, ConnectionQuality later) {
+		final List<ConnectionQuality> order = new ArrayList<>(firstReported.keySet());
+		return order.contains(earlier) && order.contains(later) && order.indexOf(earlier) < order.indexOf(later);
 	}
 
 	// Render the ramp results (publisher vs subscriber-self quality per loss step)
 	// + the band transitions as a single log table.
 	private static String buildRampResultTable(Map<Integer, ConnectionQuality> publisher,
-			Map<Integer, ConnectionQuality> subscriber) {
+			Map<Integer, ConnectionQuality> subscriber, Map<ConnectionQuality, Integer> publisherFirstReported) {
 		StringBuilder sb = new StringBuilder("\nConnectionQuality ramp-up results\n");
 		sb.append("  loss% | PunchbagUser (publisher) | RegularUser (subscriber, self)\n");
 		sb.append("  ------+--------------------------+-------------------------------\n");
@@ -723,9 +740,11 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 					transition));
 			prev = pub;
 		}
-		sb.append("  transitions: EXCELLENT->GOOD @").append(firstLossReaching(publisher, ConnectionQuality.GOOD))
-				.append("%, GOOD->POOR @").append(firstLossReaching(publisher, ConnectionQuality.POOR))
-				.append("%, POOR->LOST @").append(firstLossReaching(publisher, ConnectionQuality.LOST)).append("%");
+		sb.append("  transitions: EXCELLENT->GOOD @")
+				.append(firstLossReaching(publisherFirstReported, ConnectionQuality.GOOD)).append("%, GOOD->POOR @")
+				.append(firstLossReaching(publisherFirstReported, ConnectionQuality.POOR)).append("%, POOR->LOST @")
+				.append(firstLossReaching(publisherFirstReported, ConnectionQuality.LOST)).append("%");
+		sb.append("\n  publisher's qualities in the order first reported: ").append(publisherFirstReported.keySet());
 		return sb.toString();
 	}
 
@@ -1579,14 +1598,18 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		// Ramp the PUBLISHER's uplink loss and record, at each step, the WORST
 		// quality seen during the whole hold, for both the impaired publisher
 		// (PunchbagUser) and the untouched subscriber's OWN quality (RegularUser).
+		// The transitions of the publisher are read from the step in which it reports
+		// each quality for the first time: it may report GOOD and then POOR within
+		// one step, whose worst quality then says nothing of the GOOD.
 		Map<Integer, ConnectionQuality> publisherQuality = new LinkedHashMap<>();
 		Map<Integer, ConnectionQuality> subscriberQuality = new LinkedHashMap<>();
+		Map<ConnectionQuality, Integer> publisherFirstReported = new LinkedHashMap<>();
 		try {
 			for (int pct = STEP_PCT; pct <= 90; pct += STEP_PCT) {
 				log.info("Packet loss to " + pct + "%");
 				NetworkConditioner.updateOutboundLossPercent(container, pct);
 				holdAndRecordWorstQuality(punchbagUser, regularUser, HOLD_SECONDS * 1000L, pct, publisherQuality,
-						subscriberQuality);
+						subscriberQuality, publisherFirstReported);
 			}
 
 			// Final step: a TOTAL blackout (100% loss) across the WHOLE SFU media port
@@ -1594,32 +1617,36 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 			final int BLACKOUT_PCT = 100;
 			NetworkConditioner.blackoutOutbound(container, NetworkConditioner.SFU_RTC_PORT_RANGE, 120);
 			ConnectionQuality pubBlackout = latestConnectionQuality(punchbagUser, 0, "PunchbagUser");
+			noteFirstReported(publisherFirstReported, pubBlackout, BLACKOUT_PCT);
 			long lostDeadline = System.currentTimeMillis() + 45000L;
 			while (pubBlackout != ConnectionQuality.LOST && System.currentTimeMillis() < lostDeadline) {
 				Thread.sleep(1000L);
 				pubBlackout = latestConnectionQuality(punchbagUser, 0, "PunchbagUser");
+				noteFirstReported(publisherFirstReported, pubBlackout, BLACKOUT_PCT);
 			}
 			publisherQuality.put(BLACKOUT_PCT, pubBlackout);
 			subscriberQuality.put(BLACKOUT_PCT, latestConnectionQuality(regularUser, 0, "RegularUser"));
 
-			final String table = buildRampResultTable(publisherQuality, subscriberQuality);
+			final String table = buildRampResultTable(publisherQuality, subscriberQuality, publisherFirstReported);
 			log.info(table);
 
-			int firstGood = firstLossReaching(publisherQuality, ConnectionQuality.GOOD);
-			int firstPoor = firstLossReaching(publisherQuality, ConnectionQuality.POOR);
-			int firstLost = firstLossReaching(publisherQuality, ConnectionQuality.LOST);
+			int firstGood = firstLossReaching(publisherFirstReported, ConnectionQuality.GOOD);
+			int firstPoor = firstLossReaching(publisherFirstReported, ConnectionQuality.POOR);
+			int firstLost = firstLossReaching(publisherFirstReported, ConnectionQuality.LOST);
 			Assertions.assertTrue(firstGood >= 10 && firstGood <= 20,
 					"EXCELLENT->GOOD transition expected between 10% and 20% loss, but first GOOD was at " + firstGood
 							+ "%" + table);
 			Assertions.assertTrue(firstPoor >= 20 && firstPoor <= 50,
 					"GOOD->POOR transition expected between 20% and 50% loss, but first POOR was at " + firstPoor
 							+ "%" + table);
-			Assertions.assertTrue(firstPoor > firstGood,
+			Assertions.assertTrue(
+					firstReportedBefore(publisherFirstReported, ConnectionQuality.GOOD, ConnectionQuality.POOR),
 					"POOR must appear after GOOD (firstGood=" + firstGood + "%, firstPoor=" + firstPoor + "%)" + table);
 			Assertions.assertTrue(firstLost >= 50,
 					"POOR->LOST transition expected ONLY at severe loss (>=50%), but first LOST was at " + firstLost
 							+ "%" + table);
-			Assertions.assertTrue(firstLost > firstPoor,
+			Assertions.assertTrue(
+					firstReportedBefore(publisherFirstReported, ConnectionQuality.POOR, ConnectionQuality.LOST),
 					"LOST must appear after POOR (firstPoor=" + firstPoor + "%, firstLost=" + firstLost + "%)" + table);
 
 			// Subscriber's own network is always EXCELLENT
