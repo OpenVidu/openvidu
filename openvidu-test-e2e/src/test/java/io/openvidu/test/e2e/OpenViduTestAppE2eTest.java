@@ -4505,10 +4505,31 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	@Test
 	@DisplayName("Simulcast top layer back after a downlink limit")
 	void simulcastTopLayerBackAfterDownlinkLimitTest() throws Exception {
+		this.topLayerBackAfterDownlinkLimit(null);
+	}
+
+	/**
+	 * Same, with VP9 or AV1 SVC (L3T3_KEY) instead of VP8 simulcast, which the
+	 * mediasoup-worker forwards through another kind of Consumer. With
+	 * v3.32.2-openvidu5, VP9 stayed on its lowest layer.
+	 */
+	@ParameterizedTest(name = "SVC {0} top layer back after a downlink limit")
+	@CsvSource({ "vp9", "av1" })
+	@OnlyMediasoup // Pion does not give the top layer back within 40 s
+	void svcTopLayerBackAfterDownlinkLimitTest(String codec) throws Exception {
+		this.topLayerBackAfterDownlinkLimit(codec);
+	}
+
+	// VP8 simulcast when svcCodec is null
+	private void topLayerBackAfterDownlinkLimit(String svcCodec) throws Exception {
 		OpenViduTestappUser user = setupNetemBrowserUser(prepareNetemBrowsers());
 		final String roomName = "DownlinkLimit" + System.currentTimeMillis();
 		for (int i = 0; i < 2; i++) {
-			this.addPublisher(user, true, true, false, false, false, true, 1280, 720, null);
+			this.addPublisher(user, true, svcCodec == null, false, false, false, true, 1280, 720,
+					svcCodec == null ? null : "L3T3_KEY");
+			if (svcCodec != null) {
+				this.forceCodec(user, i, svcCodec);
+			}
 			WebElement roomNameInput = user.getDriver().findElement(By.id("room-name-input-" + i));
 			roomNameInput.clear();
 			roomNameInput.sendKeys(roomName);
@@ -4717,6 +4738,48 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 				"The limited subscriber still decodes 1280x720, so the limit did not reach it. " + summary);
 		Assertions.assertTrue(samples >= 15 && degraded.size() * 10 <= samples,
 				"The other subscriber did not decode 1280x720 in more than 10% of the samples. " + summary);
+	}
+
+	/**
+	 * The subscribers of a publisher whose uplink is limited follow it down, and
+	 * get its top layer back once the limit is gone. One bridged Chrome publishes
+	 * 720p simulcast video behind a limit of 500 kbit/s on the UDP it sends, for 30
+	 * s, and another one subscribes to it. At the end of the limit the subscriber
+	 * must be decoding a lower layer, and 1280x720 again within 60 s of its end.
+	 */
+	@Test
+	@DisplayName("Simulcast publisher behind an uplink limit")
+	void simulcastPublisherUplinkLimitTest() throws Exception {
+		final String livekitUrl = prepareNetemBrowsers();
+		final String roomName = "UplinkLimit" + System.currentTimeMillis();
+		final OpenViduTestappUser publisher = setupNetemBrowserUser(livekitUrl);
+		this.addPublisher(publisher, false, true, false, false, false, true, 1280, 720, null);
+		this.setParticipantAndRoomName(publisher, 0, "Publisher", roomName);
+		final OpenViduTestappUser subscriber = setupNetemBrowserUser(livekitUrl);
+		this.addSubscriber(subscriber, false);
+		this.setParticipantAndRoomName(subscriber, 0, "Subscriber", roomName);
+		publisher.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
+		subscriber.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
+		subscriber.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 1);
+		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", System.currentTimeMillis(), 60,
+				"before the limit");
+
+		final String browser = getNetemContainerName(publisher);
+		NetworkConditioner.limitOutboundUdp(browser, 500);
+		Thread.sleep(30000);
+		final JsonObject layer = this.getSubscriberVideoLayer(subscriber,
+				subscriber.getDriver().findElement(By.cssSelector("#openvidu-instance-0 video.remote")));
+		final String limitStats = NetworkConditioner.limitOutboundUdp(browser, 0);
+		final long limitEnd = System.currentTimeMillis();
+		// Chrome's estimate backs off on the delay before the queue drops anything, so
+		// the subscriber's lower layer is what shows that the media went through it
+		log.info("Uplink limit statistics: {}", limitStats);
+		log.info("Subscriber at the end of the limit: {}", describeSubscriberVideoLayer(layer));
+		Assertions.assertTrue(
+				getLayerCounter(layer, "frameWidth") < 1280 && getLayerCounter(layer, "framesPerSecond") > 0,
+				"The subscriber was not decoding a lower layer at the end of the limit. "
+						+ describeSubscriberVideoLayer(layer));
+		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", limitEnd, 60, "after the limit");
 	}
 
 	private void setParticipantAndRoomName(OpenViduTestappUser user, int instance, String participantName,

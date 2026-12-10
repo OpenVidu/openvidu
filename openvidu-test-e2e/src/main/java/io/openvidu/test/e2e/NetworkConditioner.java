@@ -489,7 +489,19 @@ public class NetworkConditioner {
 	 */
 	public static String limitInboundUdp(String targetContainer, int rateKbit) {
 		log.info("Limiting the UDP that reaches container {} to {} kbit/s", targetContainer, rateKbit);
-		return impairInboundUdp(targetContainer, rateKbit == 0 ? null : "rate " + rateKbit + "kbit limit 50");
+		return impairUdp(targetContainer, true, rateKbit == 0 ? null : "rate " + rateKbit + "kbit limit 50");
+	}
+
+	/**
+	 * Limit the UDP that {@code targetContainer} sends, which for a bridged browser
+	 * is all the media it publishes, to {@code rateKbit} kbit/s behind a queue of 50
+	 * packets, as at a congested uplink. 0 removes the limit. It goes on the
+	 * container's own eth0 and away with the container. Returns the statistics of
+	 * eth0's qdiscs before the change.
+	 */
+	public static String limitOutboundUdp(String targetContainer, int rateKbit) {
+		log.info("Limiting the UDP that container {} sends to {} kbit/s", targetContainer, rateKbit);
+		return impairUdp(targetContainer, false, rateKbit == 0 ? null : "rate " + rateKbit + "kbit limit 50");
 	}
 
 	/**
@@ -501,16 +513,19 @@ public class NetworkConditioner {
 	 */
 	public static String loseInboundUdp(String targetContainer, int lossPercent) {
 		log.info("Dropping {}% of the UDP that reaches container {}", lossPercent, targetContainer);
-		return impairInboundUdp(targetContainer, lossPercent == 0 ? null : "loss " + lossPercent + "%");
+		return impairUdp(targetContainer, true, lossPercent == 0 ? null : "loss " + lossPercent + "%");
 	}
 
 	// The netem of the UDP that reaches the container, on the host side of its veth,
-	// or none when netem is null
-	private static String impairInboundUdp(String targetContainer, String netem) {
-		final String ifindex = nettools(targetContainer, "cat", "/sys/class/net/eth0/iflink").trim();
-		final String veth = hostNettools("ip -o link | grep \"^" + ifindex + ": \" | cut -d: -f2 | cut -d@ -f1").trim();
-		if (!ifindex.matches("\\d+") || !veth.matches("veth\\w+")) {
-			throw new IllegalStateException("No veth found for " + targetContainer + ": " + ifindex + " / " + veth);
+	// or of the UDP that it sends, on its eth0; none when netem is null
+	private static String impairUdp(String targetContainer, boolean inbound, String netem) {
+		String veth = "eth0";
+		if (inbound) {
+			final String ifindex = nettools(targetContainer, "cat", "/sys/class/net/eth0/iflink").trim();
+			veth = hostNettools("ip -o link | grep \"^" + ifindex + ": \" | cut -d: -f2 | cut -d@ -f1").trim();
+			if (!ifindex.matches("\\d+") || !veth.matches("veth\\w+")) {
+				throw new IllegalStateException("No veth found for " + targetContainer + ": " + ifindex + " / " + veth);
+			}
 		}
 		final String dev = " dev " + veth;
 		final String qdisc = " parent 1:3 handle 30: netem " + netem;
@@ -519,9 +534,9 @@ public class NetworkConditioner {
 						+ " root handle 1: prio bands 3 priomap" + " 1".repeat(16) + " && tc qdisc add" + dev + qdisc
 						+ " && tc filter add" + dev + " parent 1: protocol ip prio 1 u32 match ip protocol 17 0xff"
 						+ " flowid 1:3; }";
-		log.info("netem {} on the host side {} of container {}", netem == null ? "removed" : netem, veth,
-				targetContainer);
-		return hostNettools("tc -s qdisc show" + dev + " && " + change);
+		log.info("netem {} on {} of container {}", netem == null ? "removed" : netem, veth, targetContainer);
+		final String script = "tc -s qdisc show" + dev + " && " + change;
+		return inbound ? hostNettools(script) : nettools(targetContainer, "sh", "-c '" + script + "'");
 	}
 
 	// Runs a script in the host's network namespace through the nettools image
