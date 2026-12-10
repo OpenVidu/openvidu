@@ -479,6 +479,39 @@ public class NetworkConditioner {
 	}
 
 	/**
+	 * Limit the UDP that reaches {@code targetContainer}, which for a bridged
+	 * browser is all the media the SFU sends it, to {@code rateKbit} kbit/s behind
+	 * a queue of 50 packets, as at a congested downlink. 0 removes the limit. netem
+	 * only shapes what an interface sends, so the limit goes on the host side of
+	 * the container's veth, and it goes away with the container. The first call
+	 * installs it and the next ones change its rate, keeping its queue. Returns the
+	 * statistics of the veth's qdiscs before the change.
+	 */
+	public static String limitInboundUdp(String targetContainer, int rateKbit) {
+		final String ifindex = nettools(targetContainer, "cat", "/sys/class/net/eth0/iflink").trim();
+		final String veth = hostNettools("ip -o link | grep \"^" + ifindex + ": \" | cut -d: -f2 | cut -d@ -f1").trim();
+		if (!ifindex.matches("\\d+") || !veth.matches("veth\\w+")) {
+			throw new IllegalStateException("No veth found for " + targetContainer + ": " + ifindex + " / " + veth);
+		}
+		final String dev = " dev " + veth;
+		final String netem = " parent 1:3 handle 30: netem rate " + rateKbit + "kbit limit 50";
+		final String change = rateKbit == 0 ? "tc qdisc del" + dev + " root"
+				: "tc qdisc change" + dev + netem + " 2>/dev/null || { tc qdisc add" + dev
+						+ " root handle 1: prio bands 3 priomap" + " 1".repeat(16) + " && tc qdisc add" + dev + netem
+						+ " && tc filter add" + dev + " parent 1: protocol ip prio 1 u32 match ip protocol 17 0xff"
+						+ " flowid 1:3; }";
+		log.info("Limiting the UDP that reaches container {} (host side {}) to {} kbit/s", targetContainer, veth,
+				rateKbit);
+		return hostNettools("tc -s qdisc show" + dev + " && " + change);
+	}
+
+	// Runs a script in the host's network namespace through the nettools image
+	private static String hostNettools(String script) {
+		return commandLine.executeCommand("docker run --rm --network host --cap-add NET_ADMIN --entrypoint sh "
+				+ NETTOOLS_IMAGE + " -c '" + script + "' 2>&1", 60);
+	}
+
+	/**
 	 * Remove every impairment: stop the running Pumba containers (SIGTERM, so they
 	 * revert the netem qdisc / iptables rules themselves) and then scrub the target's
 	 * network namespace anyway, so that the impairment is gone whether or not

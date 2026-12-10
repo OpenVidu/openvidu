@@ -4493,6 +4493,65 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		return width;
 	}
 
+	/**
+	 * OpenVidu/openvidu#1018: once a downlink limit is gone, the subscribers get
+	 * the top layer back. Two participants in one bridged Chrome publish 720p
+	 * simulcast video, without audio, and subscribe to each other, behind a single
+	 * limit on the UDP that the browser receives: 1000 kbit/s for 30 s, then 500
+	 * kbit/s for 30 s. With the mediasoup-worker from 3.32.0 to v3.32.2-openvidu5,
+	 * the subscribers' videos stopped for good or stayed on a lower layer.
+	 */
+	@Test
+	@DisplayName("Simulcast top layer back after a downlink limit")
+	void simulcastTopLayerBackAfterDownlinkLimitTest() throws Exception {
+		OpenViduTestappUser user = setupNetemBrowserUser(prepareNetemBrowsers());
+		final String roomName = "DownlinkLimit" + System.currentTimeMillis();
+		for (int i = 0; i < 2; i++) {
+			this.addPublisher(user, true, true, false, false, false, true, 1280, 720, null);
+			WebElement roomNameInput = user.getDriver().findElement(By.id("room-name-input-" + i));
+			roomNameInput.clear();
+			roomNameInput.sendKeys(roomName);
+		}
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 1);
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
+		this.waitUntilSubscribersDecode1280(user, 60, "before the limit");
+
+		final String browser = getNetemContainerName(user);
+		NetworkConditioner.limitInboundUdp(browser, 1000);
+		Thread.sleep(30000);
+		NetworkConditioner.limitInboundUdp(browser, 500);
+		Thread.sleep(30000);
+		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
+		log.info("Downlink limit statistics: {}", limitStats);
+		Assertions.assertTrue(limitStats.matches(".*dropped [1-9].*"),
+				"The limit dropped no packet, so the media did not go through it: " + limitStats);
+
+		this.waitUntilSubscribersDecode1280(user, 40, "after the limit");
+	}
+
+	private void waitUntilSubscribersDecode1280(OpenViduTestappUser user, int seconds, String when)
+			throws InterruptedException {
+		final long start = System.currentTimeMillis();
+		final long deadline = start + seconds * 1000L;
+		for (int i = 0; i < 2; i++) {
+			final WebElement video = user.getDriver()
+					.findElement(By.cssSelector("#openvidu-instance-" + i + " video.remote"));
+			JsonObject layer;
+			boolean decodes1280;
+			do {
+				Thread.sleep(1000);
+				layer = this.getSubscriberVideoLayer(user, video);
+				decodes1280 = getLayerCounter(layer, "frameWidth") == 1280
+						&& getLayerCounter(layer, "framesPerSecond") > 0;
+			} while (!decodes1280 && System.currentTimeMillis() < deadline);
+			Assertions.assertTrue(decodes1280, "TestParticipant" + i + " did not decode 1280x720 within " + seconds
+					+ " s " + when + ". " + describeSubscriberVideoLayer(layer));
+			log.info("TestParticipant{} decodes 1280x720 {} s {}", i, (System.currentTimeMillis() - start) / 1000,
+					when);
+		}
+	}
+
 	@Test
 	@DisplayName("Firefox H264 simulcast BWE convergence")
 	void firefoxH264SimulcastBweConvergenceTest() throws Exception {
