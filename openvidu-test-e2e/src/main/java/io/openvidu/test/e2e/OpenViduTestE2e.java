@@ -1923,7 +1923,11 @@ public class OpenViduTestE2e {
 		if (isRemote(browser)) {
 			synchronized (browserSetupLocks.computeIfAbsent(browser, b -> new Object())) {
 				String dockerImage = container.getDockerImageName();
-				String ps = commandLine.executeCommand("docker ps | grep " + dockerImage, 30);
+				// Only a container on the host network serves the remote URL on localhost,
+				// like the one started here. Another container of the same image, such as a
+				// bridged browser or one of another job on the same Docker host, does not.
+				String ps = commandLine.executeCommand(
+						"docker ps --filter network=host --format '{{.Image}}' | grep -F " + dockerImage, 30);
 				boolean containerAlreadyRunning = container.isRunning() || !ps.isBlank();
 				if (forceRestart && containerAlreadyRunning) {
 					container.stop();
