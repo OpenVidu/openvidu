@@ -1821,9 +1821,11 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * room.simulateScenario("force-tcp" / "force-tls") makes LiveKit store an ICE
 	 * preference for the participant, and then makes the client reconnect from
 	 * scratch (new PeerConnections) with it. "force-tcp" drops every non-TCP
-	 * candidate of the SFU, and "force-tls" forces a relay over TURN/TLS. The
-	 * local deployment has no TURN/TLS, so LiveKit hands out its TURN/UDP servers
-	 * for it instead.
+	 * candidate of the SFU, and "force-tls" forces a relay over TURN/TLS. LiveKit
+	 * stores a forced preference only for a transport the node offers
+	 * (livekit/livekit#5270, LiveKit v1.14.0). The local deployment has no
+	 * TURN/TLS, so after "force-tls" the participant rejoins with the TCP
+	 * preference that "force-tcp" stored.
 	 */
 	@Test
 	@DisplayName("ICE candidate type switch")
@@ -1860,8 +1862,9 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 			simulateIceCandidateProtocolSwitch(punchbagUser, "force-tcp", 1);
 			assertMediaThroughIceCandidateType(punchbagUser, regularUser, IceCandidateType.HOST_TCP, 2);
 
+			// No TURN/TLS in the deployment: the participant stays on ICE-TCP
 			simulateIceCandidateProtocolSwitch(punchbagUser, "force-tls", 2);
-			assertMediaThroughIceCandidateType(punchbagUser, regularUser, IceCandidateType.RELAY_UDP, 3);
+			assertMediaThroughIceCandidateType(punchbagUser, regularUser, IceCandidateType.HOST_TCP, 3);
 
 			// With no participants left, recreating openvidu stops it gracefully
 			gracefullyLeaveParticipants(punchbagUser, 1);
