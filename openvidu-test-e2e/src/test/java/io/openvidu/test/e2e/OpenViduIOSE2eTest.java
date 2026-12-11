@@ -1,6 +1,7 @@
 package io.openvidu.test.e2e;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -14,11 +15,13 @@ import java.util.function.Predicate;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,16 +36,25 @@ import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import io.appium.java_client.ios.options.XCUITestOptions;
+import io.livekit.server.AccessToken;
+import io.livekit.server.CanPublish;
+import io.livekit.server.CanSubscribe;
+import io.livekit.server.RoomJoin;
+import io.livekit.server.RoomName;
+import io.openvidu.test.browsers.IOSAppUser;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.TrackInfo;
 import livekit.LivekitModels.TrackSource;
 
 /**
  * E2E tests of iOS: openvidu-testapp in Safari for iOS, in an iPhone of the iOS
- * Simulator, in a Room with openvidu-testapp in Safari on the Mac.
+ * Simulator, and the iOS app of src/test/resources/ios-app (LiveKit Swift SDK),
+ * each in a Room with openvidu-testapp in Safari on the Mac.
  *
  * They only run on a Mac with Xcode and an iOS Simulator runtime, and are
  * skipped anywhere else. The Mac must allow remote automation ("sudo
@@ -88,6 +100,11 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final String MAC = "MacSafariUser";
 	private static final String IOS_WHO = "Safari for iOS";
 	private static final String MAC_WHO = "Safari on the Mac";
+	private static final String IOS_APP = "IOSAppUser";
+
+	// The level (RMS of the 16-bit samples) of the iOS app's test tone, a quarter of
+	// full scale in beeps, is about 4000: anything clearly above silence will do
+	private static final long IOS_MIN_AUDIO_LEVEL = 300;
 
 	// A video that keeps decoding new frames at this rate is playing: in CI a
 	// video now and then plays at 1 or 2 frames per second
@@ -102,9 +119,14 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	private OpenViduTestappUser ios;
 	private OpenViduTestappUser mac;
+	private OpenViduIOSAppUser iosApp;
 
 	// Whether a participant has already published in this run (see warmUpServer)
 	private static boolean serverWarmedUp = false;
+
+	// Whether Safari for iOS has already been warmed up in this run (see
+	// warmUpServerWithIOS)
+	private static boolean iosSafariWarmedUp = false;
 
 	@RegisterExtension
 	final TestExecutionExceptionHandler evidenceOfFailedTest = (context, throwable) -> {
@@ -119,15 +141,22 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	@BeforeEach()
-	protected void setupEach() throws Exception {
+	protected void setupEach(TestInfo testInfo) throws Exception {
 		ios = null;
 		mac = null;
+		iosApp = null;
 		this.closeAllRooms(LK);
 		if (!serverWarmedUp) {
 			// First with Safari on the Mac, which starts much faster than Safari for iOS
 			this.warmUpServer("safari");
-			this.warmUpServerWithIOS();
 			serverWarmedUp = true;
+		}
+		// Safari for iOS only before its own tests: it stays open in the iPhone, with
+		// memory that the runner of CI lacks (see openIOSApp)
+		if (!iosSafariWarmedUp
+				&& testInfo.getTestMethod().map(m -> m.getName().startsWith("iosSafari")).orElse(true)) {
+			this.warmUpServerWithIOS();
+			iosSafariWarmedUp = true;
 		}
 	}
 
@@ -176,6 +205,207 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.waitUntilParticipantIdentities(List.of(MAC), "after " + IOS + " left");
 	}
 
+	/**
+	 * The iOS app (src/test/resources/ios-app, LiveKit Swift SDK) joins a Room,
+	 * publishing its camera (the test pattern it draws in the Simulator, one small
+	 * VP8 layer) and its microphone (the test tone), and Safari on the Mac joins it
+	 * too, publishing as in {@link #iosSafariTest()}. The server has both, with
+	 * their two tracks, each decodes the video of the other and receives its
+	 * audio, and a data message goes each way. Then the app leaves the Room, and
+	 * Safari on the Mac and the server see it go.
+	 */
+	@Test
+	@DisplayName("iOS app: video, audio and data in both directions")
+	void iosAppTest() throws Exception {
+		log.info("iOS app: video, audio and data in both directions");
+		// The slow part first: Appium installs and launches the app
+		iosApp = this.openIOSApp();
+		mac = setupBrowserAndConnectToOpenViduTestapp("safari");
+		final List<String> macReceived = Collections.synchronizedList(new ArrayList<>());
+		mac.getEventManager().on("dataReceived", "RoomEvent",
+				event -> macReceived.add(event.get("eventDescription").getAsString()));
+
+		this.connectIOSApp(iosApp);
+		this.joinTestapp(mac, MAC);
+		this.waitUntilTestappConnected(mac, 1);
+
+		// The server has both, each with its camera and its microphone
+		this.waitUntilCamerasAndMicrophones(List.of(IOS_APP, MAC));
+
+		// Each decodes the video and receives the audio of the other
+		this.waitUntilRemoteVideoIsDecoded(mac, MAC_WHO, IOS_APP);
+		this.waitUntilRemoteAudioArrives(mac, MAC_WHO, IOS_APP);
+		this.waitUntilIOSAppReceives(iosApp, MAC);
+
+		// A data message each way: from the app to Safari on the Mac, and back
+		iosApp.tap("send_data");
+		final String expected = "Hello from iOS (kind: RELIABLE)";
+		final long deadline = System.currentTimeMillis() + IOS_WAIT.toMillis();
+		while (!macReceived.contains(expected)) {
+			Assertions.assertTrue(System.currentTimeMillis() < deadline, MAC_WHO
+					+ ": timeout waiting for the data message of the iOS app. Received: " + macReceived);
+			Thread.sleep(100);
+		}
+		testappRun(mac, "return window['room_0'].localParticipant.publishData("
+				+ "new TextEncoder().encode('Hello from Safari'), { reliable: true, topic: 'openvidu-e2e' });");
+		iosApp.waitUntilStatus("the data message of " + MAC, status -> {
+			for (JsonElement message : status.getAsJsonArray("data")) {
+				JsonObject m = message.getAsJsonObject();
+				if (MAC.equals(stringOrNull(m, "from")) && "Hello from Safari".equals(stringOrNull(m, "text"))
+						&& "openvidu-e2e".equals(stringOrNull(m, "topic"))) {
+					return true;
+				}
+			}
+			return false;
+		}, IOS_WAIT);
+
+		// The app leaves
+		iosApp.disconnect();
+		iosApp.waitUntilStatus("the Room to be disconnected",
+				status -> "DISCONNECTED".equals(OpenViduAndroidAppUser.state(status)), IOS_WAIT);
+		mac.getEventManager().waitUntilEventReaches("participantDisconnected", "RoomEvent", 1);
+		this.waitUntilParticipantIdentities(List.of(MAC), "after the iOS app left");
+	}
+
+	// iOS app
+
+	/**
+	 * Opens the iOS app in the Simulator through Appium, which installs the build
+	 * that -DIOS_APP names (the .app of an iphonesimulator build of
+	 * src/test/resources/ios-app), and waits until it shows its status. The
+	 * Appium server (-DAPPIUM_URL, http://127.0.0.1:4723 by default) runs its
+	 * XCUITest driver, with the prebuilt WebDriverAgent that -DIOS_WDA names, if
+	 * any (otherwise the driver builds it, which takes minutes). Skipped without
+	 * -DIOS_APP.
+	 */
+	private OpenViduIOSAppUser openIOSApp() throws Exception {
+		final String app = System.getProperty("IOS_APP", "");
+		Assumptions.assumeFalse(app.isBlank(),
+				"-DIOS_APP names no simulator build of the iOS app (src/test/resources/ios-app)");
+		final String udid = System.getProperty("IOS_SIMULATOR_UDID", "");
+		// Safari for iOS, which a test of its own may have left open in the iPhone: some
+		// hundred MB, and processor time, that the runner of CI needs for the rest
+		new ProcessBuilder("xcrun", "simctl", "terminate", udid.isBlank() ? "booted" : udid,
+				"com.apple.mobilesafari").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+				.start().waitFor(30, TimeUnit.SECONDS);
+		final XCUITestOptions options = new XCUITestOptions().setApp(app)
+				.setNewCommandTimeout(Duration.ofMinutes(10));
+		if (!udid.isBlank()) {
+			options.setUdid(udid);
+		}
+		final String wda = System.getProperty("IOS_WDA", "");
+		if (!wda.isBlank()) {
+			options.setCapability("appium:usePreinstalledWDA", true);
+			options.setCapability("appium:prebuiltWDAPath", wda);
+		}
+		// The iPhone as it is: the driver boots it again whenever the window of the
+		// Simulator (its UI client) is not as isHeadless says, which takes minutes in CI
+		// and starts anew what the workflow takes out of the iPhone. The workflow boots it
+		// with no window, and safaridriver opens one: after a test of Safari for iOS the
+		// driver closed it, which shut the iPhone down, and WebDriverAgent did not start
+		// in 5 minutes after the new boot (CI run 48758939983)
+		final boolean simulatorWindow = simulatorWindowIsOpen();
+		log.info("The window of the Simulator is {}: the iPhone is used as it is", simulatorWindow ? "open" : "closed");
+		options.setCapability("appium:isHeadless", !simulatorWindow);
+		options.setCapability("appium:wdaLaunchTimeout", Duration.ofMinutes(5).toMillis());
+		options.setCapability("appium:wdaConnectionTimeout", Duration.ofMinutes(5).toMillis());
+		// The app keeps drawing video and its status, so it is never idle: by default
+		// XCUITest would wait for it before every command
+		options.setCapability("appium:waitForIdleTimeout", 0);
+		options.setCapability("appium:waitForQuiescence", false);
+		// The driver would stream the whole log of the iPhone for as long as the session
+		// lasts, which took a fifth of a processor of the CI runner, and two fifths more
+		// of the iPhone's log daemon. The failed test prints the app's lines on its own
+		options.setCapability("appium:skipLogCapture", true);
+		// Any dialog of iOS, as the one asking for the local network, is accepted
+		options.setCapability("appium:autoAcceptAlerts", true);
+		final IOSAppUser user = new IOSAppUser("IOSAppUser", 50,
+				URI.create(System.getProperty("APPIUM_URL", "http://127.0.0.1:4723")).toURL(), options);
+		this.browserUsers.add(user);
+		final OpenViduIOSAppUser iosAppUser = new OpenViduIOSAppUser(user);
+		// Its controls exist once it writes its status, half a second after it starts
+		iosAppUser.waitUntilStatus("the app to show its status", status -> status.has("state"), IOS_WAIT);
+		return iosAppUser;
+	}
+
+	/** Whether the window of the iOS Simulator (Simulator.app, its UI client) is open */
+	private static boolean simulatorWindowIsOpen() {
+		return ProcessHandle.allProcesses().anyMatch(process -> process.info().command()
+				.filter(command -> command.endsWith("/Simulator.app/Contents/MacOS/Simulator")).isPresent());
+	}
+
+	/**
+	 * Connects the app to {@link #ROOM} as {@link #IOS_APP}, with its test tone on
+	 * and its camera with the SDK's default codec (VP8) and no simulcast, and
+	 * waits until both tracks are published and capture: the test pattern's
+	 * frames, and the test tone's level
+	 */
+	private void connectIOSApp(OpenViduIOSAppUser app) throws Exception {
+		final AccessToken token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+		token.setIdentity(IOS_APP);
+		token.addGrants(new RoomJoin(true), new RoomName(ROOM), new CanPublish(true), new CanSubscribe(true));
+		app.setSwitch("test_tone", true);
+		app.connect(testappLivekitUrl(), token.toJwt(), null, false);
+		app.waitUntilStatus("the Room to be connected with the camera and the microphone published",
+				status -> "CONNECTED".equals(OpenViduAndroidAppUser.state(status))
+						&& OpenViduAndroidAppUser.localTrack(status, "video") != null
+						&& OpenViduAndroidAppUser.localTrack(status, "audio") != null,
+				IOS_WAIT);
+		final JsonObject status = app.waitUntilStatus(
+				"the camera and the microphone to capture (microphone level " + IOS_MIN_AUDIO_LEVEL + " or more)",
+				s -> OpenViduAndroidAppUser.localTrackCounter(s, "video", "frames") > 0
+						&& OpenViduAndroidAppUser.localTrackCounter(s, "audio", "level") >= IOS_MIN_AUDIO_LEVEL,
+				IOS_WAIT);
+		log.info("The iOS app is connected: {}", status);
+	}
+
+	/**
+	 * Waits until the app receives the video and the audio of the remote
+	 * participant, as its WebRTC stats tell: over a window of at least
+	 * MIN_FRAMES_DECODED_WINDOW_MILLIS, WebRTC decodes frames of the video, with a
+	 * size, at IOS_MIN_VIDEO_FPS or more, and keeps receiving packets of the audio
+	 * and playing it out. How loud the audio is, is not checked. A decoder
+	 * restarted by WebRTC (its frames decoded go back) counts from zero again.
+	 */
+	private void waitUntilIOSAppReceives(OpenViduIOSAppUser app, String identity) throws InterruptedException {
+		final JsonObject first = app.waitUntilStatus(
+				"the app to subscribe to the video and the audio of " + identity + " and receive them",
+				status -> OpenViduAndroidAppUser.remoteVideoInbound(status, identity, "framesDecoded") > 0
+						&& OpenViduAndroidAppUser.remoteInbound(status, identity, "audio", "packetsReceived") > 0,
+				IOS_WAIT);
+		final long windowStart = System.currentTimeMillis();
+		final long[] frames = { 0, OpenViduAndroidAppUser.remoteVideoInbound(first, identity, "framesDecoded") };
+		final JsonObject last = app.waitUntilStatus("the app to keep decoding the video (" + IOS_MIN_VIDEO_FPS
+				+ " fps or more) and receiving and playing the audio of " + identity, status -> {
+					final long windowMillis = System.currentTimeMillis() - windowStart;
+					final long decoded = OpenViduAndroidAppUser.remoteVideoInbound(status, identity, "framesDecoded");
+					frames[0] += decoded >= frames[1] ? decoded - frames[1] : Math.max(decoded, 0);
+					frames[1] = decoded;
+					return windowMillis >= MIN_FRAMES_DECODED_WINDOW_MILLIS
+							&& frames[0] * 1000 >= IOS_MIN_VIDEO_FPS * windowMillis
+							&& audioInboundDelta(status, first, identity, "packetsReceived") > 0
+							&& audioInboundDelta(status, first, identity, "totalSamplesDuration") > 0;
+				}, IOS_WAIT);
+		Assertions.assertTrue(OpenViduAndroidAppUser.remoteVideoInbound(last, identity, "frameWidth") > 0
+				&& OpenViduAndroidAppUser.remoteVideoInbound(last, identity, "frameHeight") > 0,
+				"The iOS app decodes video frames of " + identity + " without a size: " + last);
+		log.info("The iOS app receives {}: {} video frames decoded, {} s of audio played. Its own counters: video {},"
+				+ " audio {}", identity, frames[0],
+				String.format("%.1f", audioInboundDelta(last, first, identity, "totalSamplesDuration")),
+				OpenViduAndroidAppUser.remoteTrack(last, identity, "video"),
+				OpenViduAndroidAppUser.remoteTrack(last, identity, "audio"));
+	}
+
+	private static double audioInboundDelta(JsonObject status, JsonObject first, String identity, String field) {
+		return OpenViduAndroidAppUser.remoteInbound(status, identity, "audio", field)
+				- Math.max(0, OpenViduAndroidAppUser.remoteInbound(first, identity, "audio", field));
+	}
+
+	private static String stringOrNull(JsonObject json, String field) {
+		return (json == null || !json.has(field) || json.get(field).isJsonNull()) ? null
+				: json.get(field).getAsString();
+	}
+
 	// Setup
 
 	/**
@@ -186,7 +416,8 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * 50 seconds for the tracks of Safari on the Mac. This also takes the slow
 	 * first start of Safari in the Simulator (up to 2 minutes) out of the first
 	 * test. If Safari for iOS cannot be opened at all (its WebDriver session has
-	 * retries of its own), the warm-up ends there: the tests fail by themselves.
+	 * retries of its own), the warm-up ends there: the tests of Safari for iOS
+	 * fail by themselves, and the iOS app does not need it (CI run 48345324915).
 	 */
 	private void warmUpServerWithIOS() throws Exception {
 		final int attempts = 5;
@@ -422,7 +653,8 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 		Assertions.fail(who + ": timeout waiting to decode the camera of " + remoteIdentity + " at "
 				+ IOS_MIN_VIDEO_FPS + " fps or more. First stats: " + first + ". Last stats: " + last
 				+ ". Subscriber: " + this.subscriberConnectionDiagnostics(user, 0) + ". Publisher: "
-				+ localVideoStats(user == ios ? mac : ios));
+				+ (IOS_APP.equals(remoteIdentity) ? "the iOS app, whose status the diagnostics of the failure print"
+						: localVideoStats(user == ios ? mac : ios)));
 	}
 
 	/**
@@ -644,6 +876,50 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 		}
 		if (ios != null) {
 			log.error("Peer connection of Safari for iOS: {}", this.subscriberConnectionDiagnostics(ios, 0));
+		}
+		if (iosApp != null) {
+			this.saveIOSAppDiagnostics(test);
+		}
+	}
+
+	/**
+	 * The status of the iOS app, its views as XCUITest sees them, and what the app
+	 * logged during the last minutes (its own messages, the LiveKit SDK's and
+	 * those of the system frameworks it uses, which report what went wrong), from
+	 * the Simulator's log
+	 */
+	private void saveIOSAppDiagnostics(String test) {
+		try {
+			log.error("Status of the iOS app: {}", iosApp.getStatus());
+		} catch (Exception e) {
+			log.error("No status of the iOS app: {}", e.getMessage());
+		}
+		try {
+			log.error("Views of the iOS app, as XCUITest sees them:\n{}", iosApp.getDriver().getPageSource());
+		} catch (Exception e) {
+			log.error("No views of the iOS app: {}", e.getMessage());
+		}
+		try {
+			final String udid = System.getProperty("IOS_SIMULATOR_UDID", "");
+			final Process process = new ProcessBuilder("xcrun", "simctl", "spawn", udid.isBlank() ? "booted" : udid,
+					// Info lines too: the system keeps those it logged shortly before an error
+					"log", "show", "--last", "10m", "--info", "--style", "compact", "--predicate",
+					// Not what XCTest logs in the app's process while Appium drives it: a
+					// line for each attribute it reads, hundreds a second. Nor the
+					// activities that UIKit starts for every touch, nor WebRTC's line for
+					// each STUN packet, ten a second
+					"process == \"OpenViduE2E\" AND eventType == logEvent"
+							+ " AND NOT (subsystem BEGINSWITH \"com.apple.dt\")"
+							+ " AND NOT (subsystem BEGINSWITH \"com.apple.accessibility\")"
+							+ " AND NOT (eventMessage CONTAINS \"STUN\")")
+					.redirectErrorStream(true).start();
+			final List<String> lines = new String(process.getInputStream().readAllBytes()).lines().toList();
+			process.waitFor(60, TimeUnit.SECONDS);
+			log.error("Last {} of the {} lines the iOS app logged in the last 10 minutes:\n{}",
+					Math.min(lines.size(), 600), lines.size(),
+					String.join("\n", lines.subList(Math.max(0, lines.size() - 600), lines.size())));
+		} catch (Exception e) {
+			log.error("No log of the iOS app: {}", e.getMessage());
 		}
 	}
 

@@ -1,0 +1,9 @@
+{
+  "name": "openvidu-test-e2e-ios-appium",
+  "private": true,
+  "description": "The Appium server and XCUITest driver of the iOS app tests (OpenViduIOSE2eTest), installed with npm ci so that Dependabot keeps them up to date",
+  "dependencies": {
+    "appium": "4.0.2",
+    "appium-xcuitest-driver": "13.8.6"
+  }
+}

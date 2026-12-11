@@ -1,14 +1,15 @@
 # The iOS tests of openvidu-test-e2e (OpenViduIOSE2eTest), in an iPhone of the iOS Simulator, in a
-# Room of an OpenVidu deployment with Safari on the Mac: openvidu-testapp in Safari for iOS.
+# Room of an OpenVidu deployment with Safari on the Mac: openvidu-testapp in Safari for iOS, and
+# the native iOS app (src/test/resources/ios-app, LiveKit Swift SDK) driven with Appium.
 #
 # The iOS Simulator only exists on macOS, with Xcode, so the job runs on a GitHub-hosted macOS
 # runner, as the Safari tests (openvidu-e2e-safari-tests.yml), against the same deployment: the
 # server alone, the nightly image openvidu/openvidu-server-pro:main, in a Linux virtual machine.
 # .github/scripts/macos-e2e-deployment.sh starts it, and tells why it is so. It starts first, in
-# the background, and so does the iPhone, while the tests and the testapp are built.
+# the background, and so does the iPhone, while the app, the tests and the testapp are built.
 #
-# The Simulator shares the network of the Mac: Safari for iOS reaches the server at the address
-# of the virtual machine, as Safari on the Mac does. macOS keeps the programs that the
+# The Simulator shares the network of the Mac: Safari for iOS and the app reach the server at the
+# address of the virtual machine, as Safari on the Mac does. macOS keeps the programs that the
 # runner starts out of the local network (curl, Java), but not Safari nor the apps of the iPhone.
 # Safari on the Mac is the other participant: no other browser of the Mac reaches the server (see
 # the Safari tests).
@@ -33,7 +34,10 @@ on:
       - ".github/workflows/openvidu-e2e-ios-tests.yml"
       - ".github/scripts/macos-e2e-deployment.sh"
       - "openvidu-test-e2e/src/test/java/io/openvidu/test/e2e/OpenViduIOSE2eTest.java"
+      - "openvidu-test-e2e/src/test/java/io/openvidu/test/e2e/OpenViduIOSAppUser.java"
+      - "openvidu-test-e2e/src/test/resources/ios-app/**"
       - "openvidu-test-browsers/src/main/java/io/openvidu/test/browsers/IOSSafariUser.java"
+      - "openvidu-test-browsers/src/main/java/io/openvidu/test/browsers/IOSAppUser.java"
   workflow_dispatch:
     inputs:
       rtc-engine:
@@ -62,6 +66,7 @@ jobs:
     env:
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
       TESTS: ${{ inputs.test || 'OpenViduIOSE2eTest' }}
+      IOS_APP_DIR: openvidu-test-e2e/src/test/resources/ios-app
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -75,10 +80,20 @@ jobs:
           nohup bash -c 'bash .github/scripts/macos-e2e-deployment.sh; echo $? > "$RUNNER_TEMP/deployment.exit"' \
             > "$RUNNER_TEMP/deployment.log" 2>&1 &
 
-      - name: Choose the iPhone
+      # The app is built with the newest Xcode of the image, which need not be its default:
+      # Xcode 16.4 on macos-15-intel, too old for the LiveKit Swift SDK of the app (Swift tools
+      # 6.2). Only the build: with Xcode 26.3 selected (xcode-select), safaridriver could not
+      # open Safari in the iPhone ("Could not find Simulator.app or a devices:// URL handler",
+      # CI runs 48683137547 and 48695402116), even with that Xcode's Simulator registered in
+      # Launch Services, and another project found that selecting the default Xcode again does
+      # not undo it (v3vermillion/browser-bridge#5)
+      - name: Choose Xcode and the iPhone
         timeout-minutes: 15
         run: |
-          echo "Xcode: $(xcodebuild -version | head -1), at $(xcode-select -p)"
+          echo "The default Xcode: $(xcodebuild -version | head -1), at $(xcode-select -p)"
+          xcode=$(ls -d /Applications/Xcode_[0-9]*.app | sort -V | tail -1)
+          echo "The Xcode that builds the app: $(DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version | head -1)"
+          echo "BUILD_DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[]
             | select(.isAvailable and (.identifier | test("SimRuntime\\.iOS-")))]
             | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty')
@@ -93,26 +108,54 @@ jobs:
           echo "$name on $runtime: $udid"
           echo "IOS_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
 
+      # First, so that an app that does not build fails the job at once
+      - name: Build the iOS app
+        working-directory: ${{ env.IOS_APP_DIR }}
+        run: |
+          # XcodeGen's release, a universal binary: Homebrew builds it from source on an Intel
+          # Mac, which took 9 minutes of the runner
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $RUNNER_TEMP/xcodegen.zip" |
+            shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+          # For the iPhone of the tests (its architecture only), which needs not be booted
+          DEVELOPER_DIR="$BUILD_DEVELOPER_DIR" xcodebuild -project OpenViduE2E.xcodeproj -scheme OpenViduE2E \
+            -configuration Debug -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/ios-app-build" \
+            CODE_SIGNING_ALLOWED=NO build -quiet
+          # The simulators' service, which that Xcode may have started, starts anew for the default
+          # one at its next use (see "Choose Xcode and the iPhone")
+          killall -9 com.apple.CoreSimulator.CoreSimulatorService 2> /dev/null || true
+          app="$RUNNER_TEMP/ios-app-build/Build/Products/Debug-iphonesimulator/OpenViduE2E.app"
+          [ -d "$app" ] || { echo "No $app"; exit 1; }
+          echo "IOS_APP=$app" >> "$GITHUB_ENV"
+
       # The first boot of the iPhone takes 4 to 6 minutes on this runner, and keeps it busy for
       # many more (its daemons set it up, its apps start their widgets), as does the first
       # launch of Safari in it, which takes minutes, more than safaridriver waits for Safari to
       # appear: all of it while the rest is built, rather than in the tests, and the first
-      # launch of Safari on the Mac too.
+      # launch of Safari on the Mac too. After the app, whose build it slowed down from 6 to 32
+      # minutes.
       #
       # At that boot about 150 daemons of the iPhone set themselves up at once, with 300 to 800
       # threads ready to run on the 4 processors, and again whenever an app is installed: the
-      # load average of the Mac stayed between 200 and 750, and the clients read the server's
-      # media 20 s late, losing most of it (CI runs 48600977233 and 48613593729). Every process
-      # of the iPhone that the tests do not use, or that does not start the others, gets the
-      # lowest priority as soon as it appears (nice 20), and so do the daemons of the Mac that
-      # took a third of a processor or more, in iphone-throttle.log. Not the background band
-      # (taskpolicy -b), which throttles the disk as well (CI run 48626573185)
+      # load average of the Mac stayed between 200 and 750, npm took 20 minutes to install
+      # Appium, and the app and Safari read the server's media 20 s late, losing most of it
+      # (CI runs 48600977233 and 48613593729). Every process of the iPhone that the tests do
+      # not use, or that does not start the others, gets the lowest priority as soon as it
+      # appears (nice 20), and so do the daemons of the Mac that took a third of a processor or
+      # more, in iphone-throttle.log. Not the background band (taskpolicy -b), which throttles
+      # the disk as well: the app then took 6 minutes to install and WebDriverAgent never
+      # started (CI run 48626573185). And the app is installed and launched once after Safari,
+      # since the iPhone's daemons take up every new app
       - name: Boot the iPhone in the background
         run: |
           cat > "$RUNNER_TEMP/throttle-iphone.sh" <<'SCRIPT'
           keep='^(launchd_sim|xpcproxy_sim|CoreSimulatorBridge|SpringBoard|backboardd|runningboardd|lsd'
-          keep="$keep|containermanagerd|installd|installcoordinationd"
-          keep="$keep|MobileSafari|SafariViewService|webinspectord|com\.apple\.WebKit\..*"
+          keep="$keep|containermanagerd|installd|installcoordinationd|testmanagerd|WebDriverAgentRunner-Runner"
+          keep="$keep|XCTRunner|OpenViduE2E|MobileSafari|SafariViewService|webinspectord|com\.apple\.WebKit\..*"
           keep="$keep|mediaserverd|audiomxd|SimRenderServer|SimMetalHost|AccessibilityUIServer|kbd|configd_sim"
           keep="$keep|symptomsd|nehelper|nesessionmanager|networkd|securityd|trustd|cfprefsd|logd|notifyd"
           keep="$keep|distnoted|UserEventAgent|InputUI|pasted|tccd|fontservicesd|UserFontManager|iconservicesagent"
@@ -201,6 +244,11 @@ jobs:
           xcrun simctl terminate "$IOS_SIMULATOR_UDID" com.apple.mobilesafari || true
           echo "Safari launched and closed in $((SECONDS - start)) s"
           start=$SECONDS
+          xcrun simctl install "$IOS_SIMULATOR_UDID" "$IOS_APP" &&
+            xcrun simctl launch "$IOS_SIMULATOR_UDID" io.openvidu.test.ios > /dev/null && sleep 20
+          xcrun simctl terminate "$IOS_SIMULATOR_UDID" io.openvidu.test.ios || true
+          echo "The app installed, launched and closed in $((SECONDS - start)) s"
+          start=$SECONDS
           open -g -a Safari && sleep 20
           pkill -x Safari || true
           echo "Safari on the Mac launched and closed in $((SECONDS - start)) s"
@@ -222,6 +270,27 @@ jobs:
 
       - name: Install safe-chain
         uses: OpenVidu/actions/install-safe-chain@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+
+      # Appium finds its XCUITest driver among the npm dependencies of APPIUM_HOME, as in the
+      # Android image. Out of the project: Maven would copy its node_modules with the test
+      # resources. WebDriverAgent, which the driver runs in the iPhone, is its prebuilt release
+      # for the Simulator: built here, it would take some minutes more
+      - name: Install Appium
+        run: |
+          export APPIUM_HOME="$RUNNER_TEMP/appium"
+          echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$APPIUM_HOME"
+          cp "$IOS_APP_DIR"/appium/package.json "$IOS_APP_DIR"/appium/package-lock.json "$APPIUM_HOME"/
+          cd "$APPIUM_HOME"
+          npm ci --no-audit --no-fund
+          node_modules/.bin/appium --version
+          node_modules/.bin/appium driver list --installed 2>&1 | tee "$RUNNER_TEMP/appium-drivers.log"
+          grep -q "xcuitest@" "$RUNNER_TEMP/appium-drivers.log"
+          node_modules/.bin/appium driver run xcuitest download-wda -- \
+            --kind sim --platform iOS --outdir "$RUNNER_TEMP/wda"
+          wda=$(find "$RUNNER_TEMP/wda" -maxdepth 5 -type d -name "WebDriverAgentRunner-Runner.app" | head -1)
+          [ -n "$wda" ] || { echo "No WebDriverAgentRunner-Runner.app"; find "$RUNNER_TEMP/wda" -maxdepth 4; exit 1; }
+          echo "IOS_WDA=$wda" >> "$GITHUB_ENV"
 
       - name: Build and serve openvidu-testapp
         working-directory: openvidu-testapp
@@ -258,6 +327,29 @@ jobs:
           cat "$RUNNER_TEMP/deployment.log"
           [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
 
+      # The WebRTC of the iOS app (the LiveKit Swift SDK's) gathers candidates only on the
+      # interfaces of the Mac's default network path (en0), not on the bridge to the virtual
+      # machine, as Safari does. Its checks reach the server through the bridge all the same,
+      # but the server answered them through the default route of the virtual machine, its own
+      # NAT network, so they never came back: through the bridge instead
+      - name: Route the answers of the server to the address of the Mac
+        run: |
+          # The IPv4 address of an interface: ifconfig, since ipconfig knows nothing of the
+          # bridge, which vmnet creates
+          address() { ifconfig "$1" | awk '/inet / { print $2; exit }'; }
+          vm_ip=$(cat "$RUNNER_TEMP/vm-ip")
+          bridge=$(route -n get "$vm_ip" | awk '/interface:/ { print $2 }')
+          bridge_ip=$(address "$bridge")
+          echo "The bridge to the virtual machine ($vm_ip): $bridge, $bridge_ip"
+          default_if=$(route -n get default | awk '/interface:/ { print $2 }')
+          mac_ip=$(address "$default_if")
+          echo "The default interface of the Mac: $default_if, $mac_ip"
+          [ -n "$bridge_ip" ] && [ -n "$mac_ip" ]
+          colima ssh -- sudo ip route replace "$mac_ip/32" via "$bridge_ip" < /dev/null
+          colima ssh -- ip route < /dev/null
+          # What the server leaves of the memory of the virtual machine
+          colima ssh -- free -m < /dev/null
+
       # The server competes for the 4 processors of the runner with the iPhone, its daemons and
       # Safari: the virtual machine first. On the arm64 runners, where QEMU emulates it, it got a
       # quarter of a processor at times, and both clients lost the server at once
@@ -267,7 +359,7 @@ jobs:
           sudo renice -n -10 -p $pids
           ps -o pid,nice,pcpu,comm -p $pids
 
-      - name: Wait for the iPhone
+      - name: Wait for the iPhone and start Appium
         run: |
           start=$SECONDS
           until [ -f "$RUNNER_TEMP/boot-iphone.exit" ]; do
@@ -287,9 +379,17 @@ jobs:
                 printf "%6d MB  %s\n", $1 / 1024, substr($0, RSTART, RLENGTH - 1) }
               END { printf "%6d MB  in all\n", total / 1024 }'
           pkill -f "$extensions" || true
+          nohup "$APPIUM_HOME/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 \
+            --log-timestamp --log-no-colors > "$RUNNER_TEMP/appium.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:4723/status && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/appium.log"
+          exit 1
 
       # Now and then both clients lose the server at once. Once a second while the tests run:
-      # whether the server answers through the bridge, which the browsers use, and
+      # whether the server answers through the bridge, which the browsers and the app use, and
       # through the ssh tunnel of the tests, over the virtual machine's own network; whether the
       # virtual machine answers a ping through the bridge; and whether this script itself was
       # kept waiting, as it was for up to 29 s on the arm64 runners, with both paths failing
@@ -346,14 +446,16 @@ jobs:
             -DLIVEKIT_URL=ws://localhost:7880/ \
             -DTESTAPP_LIVEKIT_URL="ws://$(cat "$RUNNER_TEMP/vm-ip"):7880/" \
             -DIOS_SIMULATOR_UDID="$IOS_SIMULATOR_UDID" \
+            -DIOS_APP="$IOS_APP" \
+            -DIOS_WDA="$IOS_WDA" \
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
             test | tee "$RUNNER_TEMP/tests.log"
           result=${PIPESTATUS[0]}
           echo "When the server answered late or not at all (the first 200):"
           awk '!/bridge 200\/0\.[0-9]+s tunnel 200\/0\.[0-9]+s/ || /ping lost|previous round/' \
             "$RUNNER_TEMP/server-paths.log" | head -200
-          cp "$RUNNER_TEMP/server-paths.log" "$RUNNER_TEMP/iphone-throttle.log" "$RUNNER_TEMP/iphone-launchd.txt" \
-            "$RUNNER_TEMP/iphone-takeout.log" target/ 2>/dev/null
+          cp "$RUNNER_TEMP/appium.log" "$RUNNER_TEMP/server-paths.log" "$RUNNER_TEMP/iphone-throttle.log" \
+            "$RUNNER_TEMP/iphone-launchd.txt" "$RUNNER_TEMP/iphone-takeout.log" target/ 2>/dev/null
           exit "$result"
 
       - name: State of the server container
@@ -370,6 +472,7 @@ jobs:
           path: |
             openvidu-test-e2e/target/surefire-reports
             openvidu-test-e2e/target/ios-screenshots
+            openvidu-test-e2e/target/appium.log
             openvidu-test-e2e/target/server-paths.log
             openvidu-test-e2e/target/iphone-throttle.log
             openvidu-test-e2e/target/iphone-launchd.txt
