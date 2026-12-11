@@ -20,13 +20,13 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Button,
   Keyboard,
-  StatusBar,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AudioSession, VideoTrack } from '@livekit/react-native';
 import { Room, RoomEvent, Track } from 'livekit-client';
 
@@ -127,7 +127,22 @@ function sameVideos(a, b) {
   return a.map(v => v.publication.trackSid).join() === b.map(v => v.publication.trackSid).join();
 }
 
+// Edge to edge: the window starts under the status bar and ends under the navigation
+// bar, whose sizes Android gives once the window is on screen, which may be after the
+// JavaScript code starts. StatusBar.currentHeight, read once at that start, was then 0:
+// the URL field stayed under the status bar, where Appium does not find it. As React
+// Native's template does, SafeAreaProvider draws the app once it has the sizes of the
+// bars, and again whenever they change
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <RoomScreen />
+    </SafeAreaProvider>
+  );
+}
+
+function RoomScreen() {
+  const insets = useSafeAreaInsets();
   // As LiveKit recommends for apps, and as the native app does: receive each video
   // at the size of its view, and publish only the camera layers someone receives.
   // The size of a view in physical pixels ('screen', the device's pixel ratio), as
@@ -285,8 +300,11 @@ export default function App() {
   }, [room, received]);
 
   return (
-    // Edge to edge: the window starts under the status bar
-    <View style={[styles.container, { paddingTop: (StatusBar.currentHeight ?? 24) + 8 }]}>
+    // Out from under the bars, as fitsSystemWindows keeps the native app's views
+    <View style={[styles.container, {
+      paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8,
+      paddingLeft: insets.left + 8, paddingRight: insets.right + 8,
+    }]}>
       <TextInput testID="url" style={styles.input} placeholder="LiveKit URL" value={url}
         onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} />
       <TextInput testID="token" style={styles.input} placeholder="Token" value={token}
@@ -330,7 +348,7 @@ export default function App() {
 // 1080p simulcast video, adaptive stream receives the 360p layer in the small
 // view and the 1080p one in the large view
 const styles = StyleSheet.create({
-  container: { flex: 1, padding: 8, backgroundColor: 'white' },
+  container: { flex: 1, backgroundColor: 'white' },
   input: { borderWidth: 1, borderColor: '#999', marginBottom: 4, paddingVertical: 4, color: 'black' },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', marginVertical: 4 },
   videos: { flexDirection: 'row', flexWrap: 'wrap' },

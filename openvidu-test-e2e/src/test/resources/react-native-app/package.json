@@ -8,7 +8,8 @@
     "@livekit/react-native-webrtc": "150.2.0",
     "livekit-client": "2.26.2",
     "react": "19.3.0",
-    "react-native": "0.88.1"
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "5.11.1"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
