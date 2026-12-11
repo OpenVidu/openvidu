@@ -4790,6 +4790,78 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", limitEnd, 60, "after the limit");
 	}
 
+	/**
+	 * The audio comes first on a downlink too short for it and the lowest video
+	 * layer. One bridged Chrome publishes audio and 720p simulcast video, and
+	 * another one subscribes to them behind a limit of 150 kbit/s on the media the
+	 * SFU sends it, for 30 s: room for the audio, not for the 150 kbps of the
+	 * lowest video layer as well. Once the downlink has had 10 s to settle, less
+	 * than 2% of the audio played until the end of the limit may be concealment of
+	 * lost or late packets, and the subscriber must decode 1280x720 again within
+	 * 40 s of its end. The subscriber joins with a single peer connection, and then
+	 * with two: the SFU only leaves the downlink to an audio track that the
+	 * subscriber reports on, which it must do in both.
+	 */
+	@ParameterizedTest(name = "Audio first behind a downlink limit with {0} peer connection(s)")
+	@CsvSource({ "1", "2" })
+	@OnlyMediasoup // LiveKit's allocator never pauses a video for lack of bandwidth by default
+	void audioFirstBehindDownlinkLimitTest(int peerConnections) throws Exception {
+		final String livekitUrl = prepareNetemBrowsers();
+		final String roomName = "AudioFirst" + System.currentTimeMillis();
+		final OpenViduTestappUser publisher = setupNetemBrowserUser(livekitUrl);
+		this.addPublisher(publisher, false, true, false, false, true, true, 1280, 720, null);
+		this.setParticipantAndRoomName(publisher, 0, "Publisher", roomName);
+		final OpenViduTestappUser subscriber = setupNetemBrowserUser(livekitUrl);
+		this.addSubscriber(subscriber, false);
+		if (peerConnections == 2) {
+			this.disableSinglePeerConnection(subscriber, 0);
+		}
+		this.setParticipantAndRoomName(subscriber, 0, "Subscriber", roomName);
+		publisher.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
+		subscriber.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
+		subscriber.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertPeerConnections(subscriber, 0, peerConnections == 1);
+		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", System.currentTimeMillis(), 60,
+				"before the limit");
+		this.waitUntilRemoteAudioIsAudible(subscriber, "Publisher");
+
+		final String browser = getNetemContainerName(subscriber);
+		NetworkConditioner.limitInboundUdp(browser, 150);
+		Thread.sleep(10000);
+		final JsonObject settled = this.remoteAudioStats(subscriber, "Publisher");
+		Thread.sleep(20000);
+		final JsonObject limitEnd = this.remoteAudioStats(subscriber, "Publisher");
+		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
+		final long limitRemoved = System.currentTimeMillis();
+		log.info("Downlink limit statistics: {}", limitStats);
+		this.assertLimitCarriedMedia(limitStats, 30);
+
+		final String audio =String.format(Locale.ROOT, "%.1f%% of the audio concealed, %d packets lost of %d",
+				this.concealedPercent(settled, limitEnd),
+				(long) (audioStat(limitEnd, "packetsLost") - audioStat(settled, "packetsLost")),
+				(long) (audioStat(limitEnd, "packetsReceived") - audioStat(settled, "packetsReceived")));
+		log.info("Behind the limit, once settled: {}", audio);
+		Assertions.assertTrue(this.concealedPercent(settled, limitEnd) < 2,
+				"2% or more of the audio was concealed behind the limit: " + audio);
+		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", limitRemoved, 40, "after the limit");
+	}
+
+	// The inbound-rtp stats of the audio of a remote participant in testapp instance 0
+	private JsonObject remoteAudioStats(OpenViduTestappUser user, String identity) {
+		final String stats = String.valueOf(
+				((JavascriptExecutor) user.getDriver()).executeAsyncScript(REMOTE_AUDIO_STATS_SCRIPT, identity, 0));
+		Assertions.assertTrue(stats.startsWith("{"), "No audio stats of " + identity + ": " + stats);
+		return JsonParser.parseString(stats).getAsJsonObject();
+	}
+
+	// The share of the audio samples played between two samples of the stats that
+	// concealed lost or late packets
+	private double concealedPercent(JsonObject from, JsonObject to) {
+		final double samples = audioStat(to, "totalSamplesReceived") - audioStat(from, "totalSamplesReceived");
+		final double concealed = audioStat(to, "concealedSamples") - audioStat(from, "concealedSamples");
+		return samples <= 0 ? 100 : 100 * concealed / samples;
+	}
+
 	private void setParticipantAndRoomName(OpenViduTestappUser user, int instance, String participantName,
 			String roomName) {
 		WebElement participantNameInput = user.getDriver().findElement(By.id("participant-name-input-" + instance));
