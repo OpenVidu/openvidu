@@ -571,7 +571,61 @@ To build them on a developer machine: `npm ci` and then `./gradlew
 assembleRelease` in `android/` (JDK 17 or newer, `ANDROID_HOME` with the NDK of
 `android/build.gradle`), or `flutter build apk --release`.
 
-## Other files
+# iOS app
+
+`ios-app/` is the iOS counterpart of `android-app/`: a minimal native app built
+with the official LiveKit Swift SDK (`client-sdk-swift`, pinned in
+`project.yml`), used by `OpenViduIOSE2eTest` in an iPhone of the iOS Simulator.
+It has the same controls as the Android app, with the same names as
+accessibility identifiers (`url`, `token`, `codec`, `simulcast`, `test_tone`,
+`connect`, `disconnect`, `camera`, `microphone`, `send_data`, `large_videos`,
+`show_videos`), and writes the same JSON twice a second as the accessibility
+value of its `status` view (`Session.status()` documents it), which the test
+reads through Appium's XCUITest driver (`OpenViduIOSAppUser`). The Room uses
+adaptive stream and dynacast, as in the Android app.
+
+Things the app does because it runs in the Simulator, each explained in the code:
+
+- **Camera**: the Simulator has no camera. The camera track is a buffer track of
+  the SDK (`BufferCapturer`, source camera) fed with a generated 320x180 picture
+  at 15 fps (`TestPattern`): a background whose hue turns, a scrolling
+  checkerboard and a white bar, so that the encoder always has motion to send.
+  The test publishes it with no simulcast, a single layer: at 1280x720 with
+  simulcast (three layers) the app took more than half a processor of the CI
+  runner drawing, converting and encoding its frames in software.
+- **Microphone and test tone**: the SDK's audio engine runs in manual rendering
+  mode (`AppDelegate`): it opens no audio device, so there is no microphone
+  permission to grant and nothing depends on the Mac's audio devices (a CI
+  runner's virtual input records silence). WebRTC still pulls the remote audio
+  every 10 ms, so it is received and counted as if played out, and the
+  microphone track sends what the app mixes into it. The "Test tone"
+  switch mixes a 440 Hz tone in beeps (400 ms on, 200 ms off) through the SDK's
+  capture post-processing (`TestTone`), as the Android app does.
+
+There is no Xcode project in the repository: [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+generates it from `project.yml`. To build it for the Simulator:
+
+```bash
+cd ios-app
+xcodegen generate
+xcodebuild -project OpenViduE2E.xcodeproj -scheme OpenViduE2E -configuration Debug \
+  -destination "platform=iOS Simulator,name=iPhone 17" -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO build
+```
+
+The tests need Appium with its XCUITest driver, at the versions of
+`ios-app/appium` (copy its two files to a directory out of the project, where
+Maven would copy `node_modules` with the test resources, run `npm ci` there,
+and start `node_modules/.bin/appium` with `APPIUM_HOME` set to it), and these
+properties:
+`IOS_APP` (the `OpenViduE2E.app` built above), `IOS_SIMULATOR_UDID`, and
+optionally `IOS_WDA` (a prebuilt `WebDriverAgentRunner-Runner.app`, from
+`appium driver run xcuitest download-wda -- --kind sim --platform iOS --outdir <dir>`;
+without it the driver builds WebDriverAgent itself) and `APPIUM_URL` (default
+`http://127.0.0.1:4723`). Without `IOS_APP` the app tests are skipped. The
+workflow `.github/workflows/openvidu-e2e-ios-tests.yml` does all of it.
+
+# Other files
 
 - `logback.xml`: Logback configuration picked up from the test classpath.
 - `ScreenCapturing.crx`: packaged Chrome screen-capture extension. Not

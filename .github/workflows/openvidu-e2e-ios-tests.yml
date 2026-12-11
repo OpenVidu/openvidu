@@ -1,0 +1,480 @@
+# The iOS tests of openvidu-test-e2e (OpenViduIOSE2eTest), in an iPhone of the iOS Simulator, in a
+# Room of an OpenVidu deployment with Safari on the Mac: openvidu-testapp in Safari for iOS, and
+# the native iOS app (src/test/resources/ios-app, LiveKit Swift SDK) driven with Appium.
+#
+# The iOS Simulator only exists on macOS, with Xcode, so the job runs on a GitHub-hosted macOS
+# runner, as the Safari tests (openvidu-e2e-safari-tests.yml), against the same deployment: the
+# server alone, the nightly image openvidu/openvidu-server-pro:main, in a Linux virtual machine.
+# .github/scripts/macos-e2e-deployment.sh starts it, and tells why it is so. It starts first, in
+# the background, and so does the iPhone, while the app, the tests and the testapp are built.
+#
+# The Simulator shares the network of the Mac: Safari for iOS and the app reach the server at the
+# address of the virtual machine, as Safari on the Mac does. macOS keeps the programs that the
+# runner starts out of the local network (curl, Java), but not Safari nor the apps of the iPhone.
+# Safari on the Mac is the other participant: no other browser of the Mac reaches the server (see
+# the Safari tests).
+#
+# The iPhone is the newest of the newest iOS runtime that the runner's Xcode has. The job runs on
+# GitHub's free Intel runner (macos-15-intel: 4 processors, 14 GB), not on macos-latest as the
+# Safari tests: the free arm64 runners have 7 GB, and the iPhone alone takes 4 to 5 GB of them,
+# with the server, Safari and macOS on top; the Mac swapped and stood still for up to a minute,
+# and both clients lost the server (CI runs 48516173471 to 48543771308). GitHub retires its Intel
+# runners in August 2027.
+#
+# Never print the logs of the deployment's containers here: this repository is public.
+name: OpenVidu E2E iOS tests
+on:
+  schedule:
+    # After the nightly images of the deployment
+    - cron: "0 6 * * *"
+  pull_request:
+    branches:
+      - master
+    paths:
+      - ".github/workflows/openvidu-e2e-ios-tests.yml"
+      - ".github/scripts/macos-e2e-deployment.sh"
+      - "openvidu-test-e2e/src/test/java/io/openvidu/test/e2e/OpenViduIOSE2eTest.java"
+      - "openvidu-test-e2e/src/test/java/io/openvidu/test/e2e/OpenViduIOSAppUser.java"
+      - "openvidu-test-e2e/src/test/resources/ios-app/**"
+      - "openvidu-test-browsers/src/main/java/io/openvidu/test/browsers/IOSSafariUser.java"
+      - "openvidu-test-browsers/src/main/java/io/openvidu/test/browsers/IOSAppUser.java"
+  workflow_dispatch:
+    inputs:
+      rtc-engine:
+        description: "RTC engine of the server"
+        type: choice
+        options:
+          - mediasoup
+          - pion
+        default: mediasoup
+      test:
+        description: "Tests to run (Maven -Dtest)"
+        default: "OpenViduIOSE2eTest"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openvidu-e2e-ios-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-e2e:
+    name: iOS E2E tests
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
+      TESTS: ${{ inputs.test || 'OpenViduIOSE2eTest' }}
+      IOS_APP_DIR: openvidu-test-e2e/src/test/resources/ios-app
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Spotlight, which would index every file of the builds, is not needed
+      - name: Start the deployment in the background
+        run: |
+          sudo mdutil -a -i off > /dev/null || true
+          nohup bash -c 'bash .github/scripts/macos-e2e-deployment.sh; echo $? > "$RUNNER_TEMP/deployment.exit"' \
+            > "$RUNNER_TEMP/deployment.log" 2>&1 &
+
+      # The app is built with the newest Xcode of the image, which need not be its default:
+      # Xcode 16.4 on macos-15-intel, too old for the LiveKit Swift SDK of the app (Swift tools
+      # 6.2). Only the build: with Xcode 26.3 selected (xcode-select), safaridriver could not
+      # open Safari in the iPhone ("Could not find Simulator.app or a devices:// URL handler",
+      # CI runs 48683137547 and 48695402116), even with that Xcode's Simulator registered in
+      # Launch Services, and another project found that selecting the default Xcode again does
+      # not undo it (v3vermillion/browser-bridge#5)
+      - name: Choose Xcode and the iPhone
+        timeout-minutes: 15
+        run: |
+          echo "The default Xcode: $(xcodebuild -version | head -1), at $(xcode-select -p)"
+          xcode=$(ls -d /Applications/Xcode_[0-9]*.app | sort -V | tail -1)
+          echo "The Xcode that builds the app: $(DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version | head -1)"
+          echo "BUILD_DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[]
+            | select(.isAvailable and (.identifier | test("SimRuntime\\.iOS-")))]
+            | sort_by(.version | split(".") | map(tonumber)) | last | .identifier // empty')
+          [ -n "$runtime" ] || { echo "No iOS runtime"; xcrun simctl list runtimes; exit 1; }
+          # The newest numbered iPhone ("iPhone 17"), else any iPhone
+          udid=$(xcrun simctl list devices available -j | jq -r --arg rt "$runtime" '.devices[$rt] // []
+            | (map(select(.name | test("^iPhone [0-9]+$"))) | sort_by(.name | ltrimstr("iPhone ") | tonumber)
+               | reverse) + map(select(.name | test("^iPhone")))
+            | .[0].udid // empty')
+          [ -n "$udid" ] || { echo "No iPhone on $runtime"; xcrun simctl list devices available; exit 1; }
+          name=$(xcrun simctl list devices -j | jq -r --arg u "$udid" '.devices[][] | select(.udid == $u) | .name')
+          echo "$name on $runtime: $udid"
+          echo "IOS_SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+
+      # First, so that an app that does not build fails the job at once
+      - name: Build the iOS app
+        working-directory: ${{ env.IOS_APP_DIR }}
+        run: |
+          # XcodeGen's release, a universal binary: Homebrew builds it from source on an Intel
+          # Mac, which took 9 minutes of the runner
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $RUNNER_TEMP/xcodegen.zip" |
+            shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+          # For the iPhone of the tests (its architecture only), which needs not be booted
+          DEVELOPER_DIR="$BUILD_DEVELOPER_DIR" xcodebuild -project OpenViduE2E.xcodeproj -scheme OpenViduE2E \
+            -configuration Debug -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/ios-app-build" \
+            CODE_SIGNING_ALLOWED=NO build -quiet
+          # The simulators' service, which that Xcode may have started, starts anew for the default
+          # one at its next use (see "Choose Xcode and the iPhone")
+          killall -9 com.apple.CoreSimulator.CoreSimulatorService 2> /dev/null || true
+          app="$RUNNER_TEMP/ios-app-build/Build/Products/Debug-iphonesimulator/OpenViduE2E.app"
+          [ -d "$app" ] || { echo "No $app"; exit 1; }
+          echo "IOS_APP=$app" >> "$GITHUB_ENV"
+
+      # The first boot of the iPhone takes 4 to 6 minutes on this runner, and keeps it busy for
+      # many more (its daemons set it up, its apps start their widgets), as does the first
+      # launch of Safari in it, which takes minutes, more than safaridriver waits for Safari to
+      # appear: all of it while the rest is built, rather than in the tests, and the first
+      # launch of Safari on the Mac too. After the app, whose build it slowed down from 6 to 32
+      # minutes.
+      #
+      # At that boot about 150 daemons of the iPhone set themselves up at once, with 300 to 800
+      # threads ready to run on the 4 processors, and again whenever an app is installed: the
+      # load average of the Mac stayed between 200 and 750, npm took 20 minutes to install
+      # Appium, and the app and Safari read the server's media 20 s late, losing most of it
+      # (CI runs 48600977233 and 48613593729). Every process of the iPhone that the tests do
+      # not use, or that does not start the others, gets the lowest priority as soon as it
+      # appears (nice 20), and so do the daemons of the Mac that took a third of a processor or
+      # more, in iphone-throttle.log. Not the background band (taskpolicy -b), which throttles
+      # the disk as well: the app then took 6 minutes to install and WebDriverAgent never
+      # started (CI run 48626573185). And the app is installed and launched once after Safari,
+      # since the iPhone's daemons take up every new app
+      - name: Boot the iPhone in the background
+        run: |
+          cat > "$RUNNER_TEMP/throttle-iphone.sh" <<'SCRIPT'
+          keep='^(launchd_sim|xpcproxy_sim|CoreSimulatorBridge|SpringBoard|backboardd|runningboardd|lsd'
+          keep="$keep|containermanagerd|installd|installcoordinationd|testmanagerd|WebDriverAgentRunner-Runner"
+          keep="$keep|XCTRunner|OpenViduE2E|MobileSafari|SafariViewService|webinspectord|com\.apple\.WebKit\..*"
+          keep="$keep|mediaserverd|audiomxd|SimRenderServer|SimMetalHost|AccessibilityUIServer|kbd|configd_sim"
+          keep="$keep|symptomsd|nehelper|nesessionmanager|networkd|securityd|trustd|cfprefsd|logd|notifyd"
+          keep="$keep|distnoted|UserEventAgent|InputUI|pasted|tccd|fontservicesd|UserFontManager|iconservicesagent"
+          keep="$keep|MTLCompilerService|automationmode-writer|AutomationModeUI|extensionkitservice|splashboardd"
+          keep="$keep|com\.apple\.MobileInstallationHelperService|com\.apple\.StreamingUnzipService"
+          keep="$keep|containermanagerd_system|filecoordinationd|appprotectiond|systemstatusd|syslogd|logd_helper)$"
+          mac='^(diagnosticd|triald|assetsubscriptiond|passd|suggestd|duetexpertd|storekitd|mlhostd'
+          mac="$mac|photoanalysisd|mediaanalysisd|spindump|ReportCrash)$"
+          done_list=$RUNNER_TEMP/throttle-iphone.done
+          touch "$done_list"
+          while true; do
+            # The iPhone's processes: those of its runtime and its apps
+            ps -Ao pid=,comm= | awk -v keep="$keep" -v mac="$mac" -v done_list="$done_list" '
+              BEGIN { while ((getline line < done_list) > 0) done[line] = 1 }
+              { pid = $1; sub(/^ *[0-9]+ +/, ""); n = split($0, path, "/"); name = path[n]
+                if (/\/RuntimeRoot\/|\/CoreSimulator\/Devices\//) { if (name ~ keep) next } else if (name !~ mac) next
+                if (!((pid " " name) in done)) print pid, name }' |
+              while read -r pid name; do
+                sudo renice 20 -p "$pid" > /dev/null 2>&1 && echo "$(date +%T) $pid $name"
+                echo "$pid $name" >> "$done_list"
+              done
+            sleep 3
+          done
+          SCRIPT
+          nohup bash "$RUNNER_TEMP/throttle-iphone.sh" > "$RUNNER_TEMP/iphone-throttle.log" 2>&1 &
+          cat > "$RUNNER_TEMP/boot-iphone.sh" <<'SCRIPT'
+          start=$SECONDS
+          xcrun simctl bootstatus "$IOS_SIMULATOR_UDID" -b > /dev/null || exit 1
+          echo "Booted in $((SECONDS - start)) s"
+          # The daemons that kept hundreds of threads ready to run until the tests and in them
+          # (CI run 48634421637), for apps and services the tests never use, out of the
+          # iPhone's launchd, by any part of their label: again every 30 s, since some come back
+          # (spotlightknowledged through com.apple.spotlightknowledged.updater). Among them dasd,
+          # which schedules the iPhone's background work, and PosterBoard, whose wallpaper
+          # extensions kept SpringBoard and 5 more processes busy in the test (CI run 48641263627)
+          deny='^(remindd|fitcored|fitcore|fitnesscoachingd|fitnessintelligenced|findmylocated|findmydeviced'
+          deny="$deny|homed|homeeventsd|searchd|spotlightknowledged|assistantd|assistant_service|siriknowledged"
+          deny="$deny|siriinferenced|siriactionsd|sirittsd|suggestd|healthd|passd|callservicesd|dataaccessd|wcd"
+          deny="$deny|familycircled|icloudmailagent|amsengagementd|mobileassetd|jetpackassetd|cdpd"
+          deny="$deny|generativeexperiencesd|coreidvd|routined|parsecd|financed|promotedcontentd|mapssyncd"
+          deny="$deny|weatherd|maild|newsd|chronod|intelligenceplatformd|modelcatalogd|modelmanagerd"
+          deny="$deny|itunescloudd|medialibraryd|mediaanalysisd|photoanalysisd|gamed|adprivacyd"
+          deny="$deny|UsageTrackingAgent|SafariBookmarksSyncAgent|cloudd|syncdefaultsd|pairedsyncd"
+          deny="$deny|nanoregistryd|eventkitsyncd|peopled|followupd|apsd|identityservicesd|translationd"
+          deny="$deny|sharingd|rapportd|voicebankingd|corespeechd|replicatord|sociallayerd|diagnosticd"
+          deny="$deny|activityawardsd|activitysharingd|BackgroundShortcutRunner|STExtractionService"
+          deny="$deny|dasd|PosterBoard|postersyncd|family|mobilecal|Spotlight|WidgetRenderer-Default"
+          deny="$deny|videosubscriptionsd|biomesyncd|calaccessd|carkitd|geoanalyticsd|navd|avatarsd|appstored"
+          deny="$deny|itunesstored|triald|textunderstandingd|businessservicesd|akd|amsaccountsd"
+          deny="$deny|amsondevicestoraged|eligibilityd|finhealthd|mobiletimerd|sleepd|StatusKitAgent|tvremoted"
+          deny="$deny|nanoprefsyncd|nanotimekitcompaniond|ScreenTimeAgent|linkd|liveactivitiesd"
+          deny="$deny|SetStoreUpdateService|SnapshotService|clipserviced|assistant_cdmd|mlhostd|healthappd"
+          deny="$deny|backgroundassets|privacyaccountingd|knowledgeconstructiond|corespotlightservice"
+          deny="$deny|askpermissiond|familynotification|managedappdistributiond|FamilyControlsAgent|storekitd"
+          deny="$deny|passwordbreachd|revisiond)$"
+          stays=$RUNNER_TEMP/iphone-stays.txt
+          touch "$stays"
+          take_out() {
+            xcrun simctl spawn "$IOS_SIMULATOR_UDID" launchctl list > "$RUNNER_TEMP/iphone-launchd.now" 2> /dev/null ||
+              return
+            awk -v deny="$deny" -v stays="$stays" '
+              BEGIN { while ((getline line < stays) > 0) stay[line] = 1 }
+              NR > 1 && !($3 in stay) { n = split($3, part, ".")
+                for (i = 1; i <= n; i++) { sub(/\[.*$/, "", part[i]); if (part[i] ~ deny) { print $3; break } } }' \
+              "$RUNNER_TEMP/iphone-launchd.now" |
+              while read -r label; do
+                if xcrun simctl spawn "$IOS_SIMULATOR_UDID" launchctl bootout "system/$label" > /dev/null 2>&1 ||
+                  xcrun simctl spawn "$IOS_SIMULATOR_UDID" launchctl remove "$label" > /dev/null 2>&1; then
+                  echo "$(date +%T) $label"
+                else
+                  echo "$(date +%T) $label stays"
+                  echo "$label" >> "$stays"
+                fi
+              done
+          }
+          take_out > "$RUNNER_TEMP/iphone-takeout.log"
+          cp "$RUNNER_TEMP/iphone-launchd.now" "$RUNNER_TEMP/iphone-launchd.txt"
+          echo "$(grep -vc " stays$" "$RUNNER_TEMP/iphone-takeout.log") of the $(($(wc -l < "$RUNNER_TEMP/iphone-launchd.txt") - 1))" \
+            "jobs of the iPhone's launchd taken out"
+          (while sleep 30; do take_out; done >> "$RUNNER_TEMP/iphone-takeout.log" 2>&1) &
+          # And the widgets of the Mac, whose News and Weather extensions ran in the tests
+          launchctl bootout "gui/$(id -u)/com.apple.chronod" > /dev/null 2>&1 &&
+            echo "The widgets of the Mac taken out" || echo "The widgets of the Mac stay"
+          start=$SECONDS
+          xcrun simctl launch "$IOS_SIMULATOR_UDID" com.apple.mobilesafari > /dev/null && sleep 20
+          xcrun simctl terminate "$IOS_SIMULATOR_UDID" com.apple.mobilesafari || true
+          echo "Safari launched and closed in $((SECONDS - start)) s"
+          start=$SECONDS
+          xcrun simctl install "$IOS_SIMULATOR_UDID" "$IOS_APP" &&
+            xcrun simctl launch "$IOS_SIMULATOR_UDID" io.openvidu.test.ios > /dev/null && sleep 20
+          xcrun simctl terminate "$IOS_SIMULATOR_UDID" io.openvidu.test.ios || true
+          echo "The app installed, launched and closed in $((SECONDS - start)) s"
+          start=$SECONDS
+          open -g -a Safari && sleep 20
+          pkill -x Safari || true
+          echo "Safari on the Mac launched and closed in $((SECONDS - start)) s"
+          SCRIPT
+          nohup bash -c 'bash "$RUNNER_TEMP/boot-iphone.sh"; echo $? > "$RUNNER_TEMP/boot-iphone.exit"' \
+            > "$RUNNER_TEMP/boot-iphone.log" 2>&1 &
+
+      - name: Setup Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: maven
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+
+      - name: Install safe-chain
+        uses: OpenVidu/actions/install-safe-chain@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+
+      # Appium finds its XCUITest driver among the npm dependencies of APPIUM_HOME, as in the
+      # Android image. Out of the project: Maven would copy its node_modules with the test
+      # resources. WebDriverAgent, which the driver runs in the iPhone, is its prebuilt release
+      # for the Simulator: built here, it would take some minutes more
+      - name: Install Appium
+        run: |
+          export APPIUM_HOME="$RUNNER_TEMP/appium"
+          echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$APPIUM_HOME"
+          cp "$IOS_APP_DIR"/appium/package.json "$IOS_APP_DIR"/appium/package-lock.json "$APPIUM_HOME"/
+          cd "$APPIUM_HOME"
+          npm ci --no-audit --no-fund
+          node_modules/.bin/appium --version
+          node_modules/.bin/appium driver list --installed 2>&1 | tee "$RUNNER_TEMP/appium-drivers.log"
+          grep -q "xcuitest@" "$RUNNER_TEMP/appium-drivers.log"
+          node_modules/.bin/appium driver run xcuitest download-wda -- \
+            --kind sim --platform iOS --outdir "$RUNNER_TEMP/wda"
+          wda=$(find "$RUNNER_TEMP/wda" -maxdepth 5 -type d -name "WebDriverAgentRunner-Runner.app" | head -1)
+          [ -n "$wda" ] || { echo "No WebDriverAgentRunner-Runner.app"; find "$RUNNER_TEMP/wda" -maxdepth 4; exit 1; }
+          echo "IOS_WDA=$wda" >> "$GITHUB_ENV"
+
+      - name: Build and serve openvidu-testapp
+        working-directory: openvidu-testapp
+        run: |
+          npm ci
+          npm run build
+          # Over plain http: Safari accepts no insecure certificate
+          nohup npm run serve:ci > "$RUNNER_TEMP/openvidu-testapp.log" 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:4200/ && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/openvidu-testapp.log"
+          exit 1
+
+      - name: Build the tests
+        run: |
+          mvn -B -q -DskipTests install -f openvidu-test-browsers/pom.xml
+          mvn -B -q test-compile -f openvidu-test-e2e/pom.xml
+
+      - name: Allow the remote automation of Safari
+        run: |
+          sudo safaridriver --enable
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+
+      - name: Wait for the deployment
+        run: |
+          # Up to 30 minutes: the virtual machine starts twice (see the deployment)
+          for i in $(seq 1 360); do
+            [ -f "$RUNNER_TEMP/deployment.exit" ] && break
+            sleep 5
+          done
+          # Colima, Homebrew and the Docker client only: no container writes here
+          cat "$RUNNER_TEMP/deployment.log"
+          [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
+
+      # The WebRTC of the iOS app (the LiveKit Swift SDK's) gathers candidates only on the
+      # interfaces of the Mac's default network path (en0), not on the bridge to the virtual
+      # machine, as Safari does. Its checks reach the server through the bridge all the same,
+      # but the server answered them through the default route of the virtual machine, its own
+      # NAT network, so they never came back: through the bridge instead
+      - name: Route the answers of the server to the address of the Mac
+        run: |
+          # The IPv4 address of an interface: ifconfig, since ipconfig knows nothing of the
+          # bridge, which vmnet creates
+          address() { ifconfig "$1" | awk '/inet / { print $2; exit }'; }
+          vm_ip=$(cat "$RUNNER_TEMP/vm-ip")
+          bridge=$(route -n get "$vm_ip" | awk '/interface:/ { print $2 }')
+          bridge_ip=$(address "$bridge")
+          echo "The bridge to the virtual machine ($vm_ip): $bridge, $bridge_ip"
+          default_if=$(route -n get default | awk '/interface:/ { print $2 }')
+          mac_ip=$(address "$default_if")
+          echo "The default interface of the Mac: $default_if, $mac_ip"
+          [ -n "$bridge_ip" ] && [ -n "$mac_ip" ]
+          colima ssh -- sudo ip route replace "$mac_ip/32" via "$bridge_ip" < /dev/null
+          colima ssh -- ip route < /dev/null
+          # What the server leaves of the memory of the virtual machine
+          colima ssh -- free -m < /dev/null
+
+      # The server competes for the 4 processors of the runner with the iPhone, its daemons and
+      # Safari: the virtual machine first. On the arm64 runners, where QEMU emulates it, it got a
+      # quarter of a processor at times, and both clients lost the server at once
+      - name: Raise the priority of the virtual machine
+        run: |
+          pids=$(pgrep -f com.apple.Virtualization.VirtualMachine)
+          sudo renice -n -10 -p $pids
+          ps -o pid,nice,pcpu,comm -p $pids
+
+      - name: Wait for the iPhone and start Appium
+        run: |
+          start=$SECONDS
+          until [ -f "$RUNNER_TEMP/boot-iphone.exit" ]; do
+            [ $((SECONDS - start)) -lt 1200 ] || { echo "The iPhone did not boot in 20 minutes"; exit 1; }
+            sleep 5
+          done
+          echo "Waited $((SECONDS - start)) s for the iPhone"
+          cat "$RUNNER_TEMP/boot-iphone.log"
+          echo "$(wc -l < "$RUNNER_TEMP/iphone-throttle.log") processes with the lowest priority"
+          [ "$(cat "$RUNNER_TEMP/boot-iphone.exit")" = 0 ]
+          # At its first boot the iPhone starts the widget extensions of its apps and News,
+          # 50 to 300 MB each and about 5 GB in all, and up to half a processor each while they
+          # start, which the tests never show
+          extensions='RuntimeRoot/.*(Widget|News)[^/]*\.(appex|xpc)/'
+          ps -Ao rss=,args= | grep -E "$extensions" |
+            awk 'match($0, /[^\/]*\.(appex|xpc)\//) { total += $1
+                printf "%6d MB  %s\n", $1 / 1024, substr($0, RSTART, RLENGTH - 1) }
+              END { printf "%6d MB  in all\n", total / 1024 }'
+          pkill -f "$extensions" || true
+          nohup "$APPIUM_HOME/node_modules/.bin/appium" --address 127.0.0.1 --port 4723 \
+            --log-timestamp --log-no-colors > "$RUNNER_TEMP/appium.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:4723/status && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/appium.log"
+          exit 1
+
+      # Now and then both clients lose the server at once. Once a second while the tests run:
+      # whether the server answers through the bridge, which the browsers and the app use, and
+      # through the ssh tunnel of the tests, over the virtual machine's own network; whether the
+      # virtual machine answers a ping through the bridge; and whether this script itself was
+      # kept waiting, as it was for up to 29 s on the arm64 runners, with both paths failing
+      # then. Every 5 seconds, the memory of the Mac (how much is free, compressed and swapped,
+      # and the pages swapped in and out since), its load and what the virtual machine takes
+      - name: Watch the paths to the server
+        run: |
+          cat > "$RUNNER_TEMP/watch-server-paths.sh" <<'SCRIPT'
+          vm_ip=$1
+          # The bridge as root, which macOS lets into the local network (see the deployment)
+          probe() { $2 curl -s -m 2 -o /dev/null -w '%{http_code}/%{time_total}s' "$1"; }
+          swaps() { vm_stat | awk '/^Swapins/ { i = $2 } /^Swapouts/ { o = $2 } END { print i + 0, o + 0 }'; }
+          read -r last_in last_out < <(swaps)
+          last=$(date +%s)
+          i=0
+          while true; do
+            now=$(date +%s)
+            line="$(date +%T) bridge $(probe "http://$vm_ip:7880/" sudo) tunnel $(probe http://localhost:7880/)"
+            ping -c 1 -t 1 "$vm_ip" > /dev/null 2>&1 || line="$line, ping lost"
+            # A round takes 7 seconds at most, both probes and the ping lost
+            [ $((now - last)) -gt 7 ] && line="$line, previous round took $((now - last))s"
+            last=$now
+            if [ $((i % 5)) = 0 ]; then
+              read -r swapins swapouts < <(swaps)
+              compressed=$(vm_stat | awk '/page size of/ { size = $8 } /occupied by compressor/ { c = $5 }
+                END { print int(c * size / 1048576) }')
+              line="$line, memory free $(sysctl -n kern.memorystatus_level)% compressed ${compressed}M"
+              line="$line swap $(sysctl -n vm.swapusage | awk '{ print $6 }')"
+              line="$line in +$((swapins - last_in)) out +$((swapouts - last_out)), "
+              last_in=$swapins
+              last_out=$swapouts
+              line="$line load $(sysctl -n vm.loadavg | awk '{ print $2 }'), "
+              line="$line$(ps -o nice=,pcpu=,comm= -p "$(pgrep -d , -f Virtualization.VirtualMachine)" |
+                awk '{ n = split($3, path, "/"); printf "%s nice %s %s%%  ", path[n], $1, $2 }')"
+            fi
+            echo "$line"
+            i=$((i + 1))
+            sleep 1
+          done
+          SCRIPT
+          nohup bash "$RUNNER_TEMP/watch-server-paths.sh" "$(cat "$RUNNER_TEMP/vm-ip")" \
+            > "$RUNNER_TEMP/server-paths.log" 2>&1 &
+          sleep 3
+          cat "$RUNNER_TEMP/server-paths.log"
+
+      - name: Run the iOS tests
+        working-directory: openvidu-test-e2e
+        run: |
+          set +e
+          # The browsers reach the server at the address of the virtual machine, the tests on
+          # localhost
+          mvn -B -Dtest="$TESTS" \
+            -DAPP_URL=http://localhost:4200/ \
+            -DLIVEKIT_URL=ws://localhost:7880/ \
+            -DTESTAPP_LIVEKIT_URL="ws://$(cat "$RUNNER_TEMP/vm-ip"):7880/" \
+            -DIOS_SIMULATOR_UDID="$IOS_SIMULATOR_UDID" \
+            -DIOS_APP="$IOS_APP" \
+            -DIOS_WDA="$IOS_WDA" \
+            -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
+            test | tee "$RUNNER_TEMP/tests.log"
+          result=${PIPESTATUS[0]}
+          echo "When the server answered late or not at all (the first 200):"
+          awk '!/bridge 200\/0\.[0-9]+s tunnel 200\/0\.[0-9]+s/ || /ping lost|previous round/' \
+            "$RUNNER_TEMP/server-paths.log" | head -200
+          cp "$RUNNER_TEMP/appium.log" "$RUNNER_TEMP/server-paths.log" "$RUNNER_TEMP/iphone-throttle.log" \
+            "$RUNNER_TEMP/iphone-launchd.txt" "$RUNNER_TEMP/iphone-takeout.log" target/ 2>/dev/null
+          exit "$result"
+
+      - name: State of the server container
+        if: failure()
+        run: |
+          command -v docker > /dev/null || exit 0
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}' || true
+
+      - name: Upload the test reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openvidu-e2e-ios-tests-reports
+          path: |
+            openvidu-test-e2e/target/surefire-reports
+            openvidu-test-e2e/target/ios-screenshots
+            openvidu-test-e2e/target/appium.log
+            openvidu-test-e2e/target/server-paths.log
+            openvidu-test-e2e/target/iphone-throttle.log
+            openvidu-test-e2e/target/iphone-launchd.txt
+            openvidu-test-e2e/target/iphone-takeout.log
+          if-no-files-found: ignore

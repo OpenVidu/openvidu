@@ -242,3 +242,15 @@ updates:
     directory: "/openvidu-test-e2e/src/test/resources/flutter-app"
     multi-ecosystem-group: "android-test-environment"
     patterns: ["*"]
+  # Appium and its XCUITest driver for the iOS app of OpenViduIOSE2eTest, which the workflow
+  # "OpenVidu E2E iOS tests" installs with npm ci; that workflow runs on the pull request. The
+  # LiveKit Swift SDK of the iOS app (ios-app/project.yml, XcodeGen) is bumped by hand
+  - package-ecosystem: "npm"
+    directory: "/openvidu-test-e2e/src/test/resources/ios-app/appium"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "openvidu-test-e2e"
+    groups:
+      ios-appium:
+        patterns: ["*"]

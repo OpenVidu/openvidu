@@ -72,6 +72,7 @@ import io.openvidu.test.browsers.BrowserUser;
 import io.openvidu.test.browsers.ChromeUser;
 import io.openvidu.test.browsers.EdgeUser;
 import io.openvidu.test.browsers.FirefoxUser;
+import io.openvidu.test.browsers.IOSSafariUser;
 import io.openvidu.test.browsers.SafariUser;
 import io.openvidu.test.browsers.utils.BrowserNames;
 import io.openvidu.test.browsers.utils.CommandLineExecutor;
@@ -1902,6 +1903,11 @@ public class OpenViduTestE2e {
 			case "safari":
 				// Always the Safari of this machine, a Mac: it has no container image
 				browserUser = new SafariUser("TestUser", 50);
+				break;
+			case "iosSafari":
+				// Safari for iOS in the iOS Simulator of this machine, a Mac: in the device
+				// IOS_SIMULATOR_UDID if set
+				browserUser = new IOSSafariUser("TestUser", 50, System.getProperty("IOS_SIMULATOR_UDID"));
 				break;
 			case "androidChrome":
 				browserUser = this.setupAndroidBrowser("chrome");

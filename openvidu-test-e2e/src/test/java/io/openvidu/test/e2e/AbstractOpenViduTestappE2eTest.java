@@ -220,6 +220,87 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 		return testappUser;
 	}
 
+	/**
+	 * A participant joins and publishes, in a new browser each time, until the
+	 * server lets it do so in a few seconds. The server of the macOS runners of
+	 * CI (the Safari and iOS tests) runs in a virtual machine, emulated on the
+	 * arm64 runners, where it answered its API minutes before it could serve a
+	 * participant at its usual pace: without this, the first tests of a run joined
+	 * too slowly or lost their connection.
+	 */
+	protected void warmUpServer(String browser) throws Exception {
+		final int attempts = 10;
+		for (int attempt = 1; attempt <= attempts; attempt++) {
+			final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp(browser);
+			boolean published = false;
+			try {
+				this.addPublisher(user, true, true, false, false, true, true, null, null, null);
+				this.setConnectionSettings(user);
+				this.waitAndClick(user, "#openvidu-instance-0 .connect-btn");
+				user.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 2, 12, false);
+				published = true;
+			} catch (Exception e) {
+				log.info("Warm-up {} of {}: the participant did not publish in time", attempt, attempts);
+			} finally {
+				this.testappUsers.remove(user);
+				this.browserUsers.remove(user.getBrowserUser());
+				user.dispose();
+				this.closeAllRooms(LK);
+			}
+			if (published) {
+				log.info("Warm-up {} of {}: the participant published", attempt, attempts);
+				return;
+			}
+			Thread.sleep(15000);
+		}
+		log.warn("No participant published in time during the warm-up: the tests run anyway");
+	}
+
+	/**
+	 * The server's URL for the testapp: TESTAPP_LIVEKIT_URL, else the one of the
+	 * tests. On the macOS runners of CI they differ: the server is in a virtual
+	 * machine, whose address Safari reaches, while macOS keeps the JVM of the tests
+	 * out of the local network ("No route to host"), so their own calls to the
+	 * server API go through a port forwarded to localhost.
+	 */
+	protected static String testappLivekitUrl() {
+		return System.getProperty("TESTAPP_LIVEKIT_URL", LIVEKIT_URL);
+	}
+
+	/**
+	 * Writes the server's URL ({@link #testappLivekitUrl()}), API key and API
+	 * secret in the page through the page itself, right before a participant
+	 * connects, and checks them. The harness types them when it opens the
+	 * testapp, and in Safari the API key now and then is not what it typed by the
+	 * time a participant connects: the testapp then signs its token with an API
+	 * key the server does not know, which answers 401 "invalid API key".
+	 */
+	protected void setConnectionSettings(OpenViduTestappUser user) {
+		final String url = testappLivekitUrl();
+		final List<?> found = (List<?>) ((JavascriptExecutor) user.getDriver()).executeScript("""
+				const set = (id, value) => {
+					const input = document.getElementById(id);
+					const found = input.value;
+					if (found !== value) {
+						Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+						input.dispatchEvent(new Event('input', { bubbles: true }));
+					}
+					if (input.value !== value) {
+						throw new Error('Could not set ' + id);
+					}
+					return found;
+				};
+				set('livekit-url', arguments[0]);
+				const key = set('livekit-api-key', arguments[1]);
+				const secret = set('livekit-api-secret', arguments[2]);
+				return [null, key, secret === arguments[2]];
+				""", url, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+		if (!LIVEKIT_API_KEY.equals(found.get(1)) || !Boolean.TRUE.equals(found.get(2))) {
+			log.warn("The connection settings of the page were not what the harness typed (API key: \"{}\","
+					+ " API secret right: {}): they are set now", found.get(1), found.get(2));
+		}
+	}
+
 	protected String getNetemContainerName(OpenViduTestappUser user) {
 		return this.getNetemContainerName(user.getBrowserUser());
 	}
