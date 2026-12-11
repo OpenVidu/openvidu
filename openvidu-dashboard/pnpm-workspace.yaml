@@ -10,25 +10,25 @@ packages:
 # every workspace built on these packages) resolves the same version.
 catalog:
   '@angular/build': 22.3.0
-  '@angular/cdk': 22.3.0
+  '@angular/cdk': 22.3.2
   '@angular/cli': 22.3.0
-  '@angular/common': 22.3.0
-  '@angular/compiler': 22.3.0
-  '@angular/compiler-cli': 22.3.0
-  '@angular/core': 22.3.0
-  '@angular/forms': 22.3.0
-  '@angular/material': 22.3.0
-  '@angular/material-date-fns-adapter': 22.3.0
-  '@angular/platform-browser': 22.3.0
-  '@angular/router': 22.3.0
+  '@angular/common': 22.3.2
+  '@angular/compiler': 22.3.2
+  '@angular/compiler-cli': 22.3.2
+  '@angular/core': 22.3.2
+  '@angular/forms': 22.3.2
+  '@angular/material': 22.3.2
+  '@angular/material-date-fns-adapter': 22.3.2
+  '@angular/platform-browser': 22.3.2
+  '@angular/router': 22.3.2
   '@axe-core/playwright': 4.14.1
   '@date-fns/tz': 1.5.0
   '@eslint/js': 10.0.1
-  '@fontsource-variable/inter': 5.3.0
-  '@fontsource-variable/jetbrains-mono': 5.3.0
-  '@material-symbols/svg-400': 0.49.0
+  '@fontsource-variable/inter': 5.3.1
+  '@fontsource-variable/jetbrains-mono': 5.3.1
+  '@material-symbols/svg-400': 0.50.0
   '@playwright/test': 1.65.2
-  '@fission-ai/openspec': 2.2.0
+  '@fission-ai/openspec': 2.3.0
   '@types/cookie-parser': 1.4.10
   '@types/express': 5.0.6
   '@types/node': 26.6.11
@@ -40,27 +40,27 @@ catalog:
   date-fns: 4.4.0
   echarts: 6.1.0
   eslint: 10.16.0
-  eslint-config-prettier: 10.1.9
+  eslint-config-prettier: 10.2.0
   express: 5.3.0
   express-rate-limit: 8.7.5
   globals: 17.15.0
-  inversify: 8.3.0
-  jose: 6.2.19
+  inversify: 8.3.1
+  jose: 6.3.0
   jsdom: 31.0.1
-  mongodb: 7.9.1
+  mongodb: 7.10.0
   ng-packagr: 22.3.0
   ngx-echarts: 22.0.0
-  prettier: 3.10.1
+  prettier: 3.10.2
   rxjs: 7.8.2
   supertest: 7.3.2
   testcontainers: 12.2.2
   tslib: 2.9.1
   tsx: 4.23.15
   typescript: 6.0.3
-  typescript-eslint: 8.74.0
+  typescript-eslint: 8.75.0
   vitest: 5.1.2
   winston: 3.19.0
-  write-excel-file: 4.1.1
+  write-excel-file: 4.1.8
   zod: 4.6.7
   zod-openapi: 6.0.3
 
