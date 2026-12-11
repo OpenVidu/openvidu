@@ -4794,13 +4794,14 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * The audio comes first on a downlink too short for it and the lowest video
 	 * layer. One bridged Chrome publishes audio and 720p simulcast video, and
 	 * another one subscribes to them behind a limit of 150 kbit/s on the media the
-	 * SFU sends it, for 30 s: room for the audio, not for the 150 kbps of the
-	 * lowest video layer as well. Once the downlink has had 10 s to settle, less
-	 * than 2% of the audio played until the end of the limit may be concealment of
-	 * lost or late packets, and the subscriber must decode 1280x720 again within
-	 * 40 s of its end. The subscriber joins with a single peer connection, and then
-	 * with two: the SFU only leaves the downlink to an audio track that the
-	 * subscriber reports on, which it must do in both.
+	 * SFU sends it: room for the audio, not for the audio and the lowest video
+	 * layer together. The SFU must stop sending the video within 25 s. From 6 s
+	 * after it stops, once the queue of the limit has drained, less than 2% of the
+	 * audio played in 15 s may be concealment of lost or late packets. Then the
+	 * limit is removed, and the subscriber must decode 1280x720 again within 40 s.
+	 * The subscriber joins with a single peer connection, and then with two: the
+	 * SFU only leaves the downlink to an audio track that the subscriber reports
+	 * on, which it must do in both.
 	 */
 	@ParameterizedTest(name = "Audio first behind a downlink limit with {0} peer connection(s)")
 	@CsvSource({ "1", "2" })
@@ -4826,17 +4827,22 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		this.waitUntilRemoteAudioIsAudible(subscriber, "Publisher");
 
 		final String browser = getNetemContainerName(subscriber);
+		final WebElement video = subscriber.getDriver()
+				.findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
 		NetworkConditioner.limitInboundUdp(browser, 150);
-		Thread.sleep(10000);
+		final long limitStart = System.currentTimeMillis();
+		final long videoStopped = this.waitUntilSubscriberVideoStops(subscriber, video, limitStart, 25);
+		log.info("The SFU stopped the video {} ms after the limit started", videoStopped - limitStart);
+		Thread.sleep(Math.max(0, videoStopped + 6000 - System.currentTimeMillis()));
 		final JsonObject settled = this.remoteAudioStats(subscriber, "Publisher");
-		Thread.sleep(20000);
+		Thread.sleep(15000);
 		final JsonObject limitEnd = this.remoteAudioStats(subscriber, "Publisher");
 		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
 		final long limitRemoved = System.currentTimeMillis();
 		log.info("Downlink limit statistics: {}", limitStats);
-		this.assertLimitCarriedMedia(limitStats, 30);
+		this.assertLimitCarriedMedia(limitStats, (int) ((limitRemoved - limitStart) / 1000));
 
-		final String audio =String.format(Locale.ROOT, "%.1f%% of the audio concealed, %d packets lost of %d",
+		final String audio = String.format(Locale.ROOT, "%.1f%% of the audio concealed, %d packets lost of %d",
 				this.concealedPercent(settled, limitEnd),
 				(long) (audioStat(limitEnd, "packetsLost") - audioStat(settled, "packetsLost")),
 				(long) (audioStat(limitEnd, "packetsReceived") - audioStat(settled, "packetsReceived")));
@@ -4844,6 +4850,37 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Assertions.assertTrue(this.concealedPercent(settled, limitEnd) < 2,
 				"2% or more of the audio was concealed behind the limit: " + audio);
 		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", limitRemoved, 40, "after the limit");
+	}
+
+	// When the subscriber's video stopped arriving: the first of three samples,
+	// about 1 s apart, with no video byte between them. The SFU stops a video whose
+	// lowest layer its estimate has not paid for during a few seconds. Behind the
+	// 150 kbit/s of audioFirstBehindDownlinkLimitTest the estimate hovers around
+	// that price, and the video stopped 8 to 11 s into the limit
+	private long waitUntilSubscriberVideoStops(OpenViduTestappUser user, WebElement video, long since, int seconds)
+			throws InterruptedException {
+		final long deadline = since + seconds * 1000L;
+		JsonObject layer = this.getSubscriberVideoLayer(user, video);
+		long bytes = getLayerCounter(layer, "bytesReceived");
+		long sampledAt = System.currentTimeMillis();
+		long stalledSince = 0;
+		while (System.currentTimeMillis() < deadline) {
+			Thread.sleep(1000);
+			layer = this.getSubscriberVideoLayer(user, video);
+			final long now = getLayerCounter(layer, "bytesReceived");
+			if (!isStatPresent(now) || now != bytes) {
+				stalledSince = 0;
+			} else if (stalledSince == 0) {
+				stalledSince = sampledAt;
+			} else {
+				return stalledSince;
+			}
+			bytes = now;
+			sampledAt = System.currentTimeMillis();
+		}
+		Assertions.fail("The SFU did not stop the video within " + seconds
+				+ " s behind a downlink too short for it and the audio. " + describeSubscriberVideoLayer(layer));
+		return -1;
 	}
 
 	// The inbound-rtp stats of the audio of a remote participant in testapp instance 0
