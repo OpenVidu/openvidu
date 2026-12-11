@@ -78,6 +78,21 @@
 	</dependencyManagement>
 
 	<build>
+		<testResources>
+			<!-- The apps of the Android and iOS tests are built and read where they are, in
+			src/test/resources, and their builds leave tens of thousands of files there
+			(node_modules, Pods, build): none of it belongs in the classpath, and copying it
+			took a Maven build of the iOS tests in CI from 3 to 13 minutes -->
+			<testResource>
+				<directory>src/test/resources</directory>
+				<excludes>
+					<exclude>android-app/**</exclude>
+					<exclude>ios-app/**</exclude>
+					<exclude>react-native-app/**</exclude>
+					<exclude>flutter-app/**</exclude>
+				</excludes>
+			</testResource>
+		</testResources>
 		<plugins>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>

@@ -27,6 +27,8 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.extension.TestExecutionExceptionHandler;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.openqa.selenium.By;
 import org.openqa.selenium.Capabilities;
 import org.openqa.selenium.HasCapabilities;
@@ -34,6 +36,7 @@ import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.support.ui.ExpectedConditions;
+import org.opentest4j.TestAbortedException;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import com.google.gson.JsonElement;
@@ -47,14 +50,17 @@ import io.livekit.server.CanSubscribe;
 import io.livekit.server.RoomJoin;
 import io.livekit.server.RoomName;
 import io.openvidu.test.browsers.IOSAppUser;
+import io.openvidu.test.e2e.OpenViduIOSAppUser.IOSApp;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.TrackInfo;
 import livekit.LivekitModels.TrackSource;
 
 /**
  * E2E tests of iOS: openvidu-testapp in Safari for iOS, in an iPhone of the iOS
- * Simulator, and the iOS app of src/test/resources/ios-app (LiveKit Swift SDK),
- * each in a Room with openvidu-testapp in Safari on the Mac.
+ * Simulator, and the iOS apps of src/test/resources ({@link IOSApp}: the native
+ * one of ios-app with the LiveKit Swift SDK, and the React Native and Flutter
+ * apps of the Android tests), each in a Room with openvidu-testapp in Safari on
+ * the Mac.
  *
  * They only run on a Mac with Xcode and an iOS Simulator runtime, and are
  * skipped anywhere else. The Mac must allow remote automation ("sudo
@@ -77,16 +83,17 @@ import livekit.LivekitModels.TrackSource;
  * click can land on the element that covers another one. The media is read
  * from the WebRTC stats of each track, not from the testapp's info dialog.
  *
- * The tests are the least that says a client works: it joins a Room, the
- * server has its camera and its microphone, it decodes the video of Safari on
- * the Mac and receives its audio, Safari on the Mac does the same with its
- * media, and a data message goes each way. Nothing is checked of the quality of
- * the media, which in CI is poor: a free macOS runner of GitHub, itself a
- * virtual machine with 4 processors, runs the iPhone of the Simulator and both
- * Safaris, and the server in a virtual machine nested in it (see the workflow).
- * So a video is taken as playing from 1 frame per second, the audio from its
- * packets and not from its level, and each client publishes a single small
- * video layer.
+ * The tests are the least that says a client works: it joins a Room, the server
+ * has its camera and its microphone, it decodes the video of Safari on the Mac
+ * and receives its audio, Safari on the Mac does the same with its media, and a
+ * data message goes each way. The React Native and Flutter apps publish no
+ * camera, since the Simulator has none and they capture from the devices (the
+ * native app draws a test pattern). Nothing is checked of the quality of the
+ * media, which in CI is poor: a free macOS runner of GitHub, itself a virtual
+ * machine with 4 processors, runs the iPhone of the Simulator and both Safaris,
+ * and the server in a virtual machine nested in it (see the workflow). So a
+ * video is taken as playing from 1 frame per second, the audio from its packets
+ * and not from its level, and each client publishes a single small video layer.
  */
 @Tag("e2e")
 @DisplayName("E2E tests for iOS")
@@ -102,9 +109,12 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	private static final String MAC_WHO = "Safari on the Mac";
 	private static final String IOS_APP = "IOSAppUser";
 
-	// The level (RMS of the 16-bit samples) of the iOS app's test tone, a quarter of
-	// full scale in beeps, is about 4000: anything clearly above silence will do
+	// The level (RMS of the 16-bit samples) of the native iOS app's test tone, a quarter
+	// of full scale in beeps, is about 4000: anything clearly above silence will do
 	private static final long IOS_MIN_AUDIO_LEVEL = 300;
+
+	private static final List<TrackSource> CAMERA_AND_MICROPHONE = List.of(TrackSource.CAMERA,
+			TrackSource.MICROPHONE);
 
 	// A video that keeps decoding new frames at this rate is playing: in CI a
 	// video now and then plays at 1 or 2 frames per second
@@ -130,7 +140,10 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	@RegisterExtension
 	final TestExecutionExceptionHandler evidenceOfFailedTest = (context, throwable) -> {
-		this.saveDiagnostics(context.getRequiredTestMethod().getName());
+		// Not for a test skipped by an assumption, such as an app with no build
+		if (!(throwable instanceof TestAbortedException)) {
+			this.saveDiagnostics(context.getRequiredTestMethod().getName());
+		}
 		throw throwable;
 	};
 
@@ -206,20 +219,23 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * The iOS app (src/test/resources/ios-app, LiveKit Swift SDK) joins a Room,
-	 * publishing its camera (the test pattern it draws in the Simulator, one small
-	 * VP8 layer) and its microphone (the test tone), and Safari on the Mac joins it
-	 * too, publishing as in {@link #iosSafariTest()}. The server has both, with
-	 * their two tracks, each decodes the video of the other and receives its
-	 * audio, and a data message goes each way. Then the app leaves the Room, and
-	 * Safari on the Mac and the server see it go.
+	 * An iOS app joins a Room, and Safari on the Mac joins it too, publishing as
+	 * in {@link #iosSafariTest()}. The native app (LiveKit Swift SDK) publishes its
+	 * camera (the test pattern it draws in the Simulator, one small VP8 layer) and
+	 * its microphone (the test tone); the React Native and Flutter apps, which
+	 * capture from the devices, their microphone only (silence in CI). The server
+	 * has both with those tracks, Safari on the Mac decodes the video of the app,
+	 * if any, and receives its audio, the app decodes the video of Safari on the
+	 * Mac and receives its audio, and a data message goes each way. Then the app
+	 * leaves the Room, and Safari on the Mac and the server see it go.
 	 */
-	@Test
+	@ParameterizedTest(name = "{0} app")
+	@EnumSource(IOSApp.class)
 	@DisplayName("iOS app: video, audio and data in both directions")
-	void iosAppTest() throws Exception {
-		log.info("iOS app: video, audio and data in both directions");
+	void iosAppTest(IOSApp app) throws Exception {
+		log.info("{} app on iOS: video, audio and data in both directions", app);
 		// The slow part first: Appium installs and launches the app
-		iosApp = this.openIOSApp();
+		iosApp = this.openIOSApp(app);
 		mac = setupBrowserAndConnectToOpenViduTestapp("safari");
 		final List<String> macReceived = Collections.synchronizedList(new ArrayList<>());
 		mac.getEventManager().on("dataReceived", "RoomEvent",
@@ -227,19 +243,23 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		this.connectIOSApp(iosApp);
 		this.joinTestapp(mac, MAC);
-		this.waitUntilTestappConnected(mac, 1);
+		this.waitUntilTestappConnected(mac, app.publishesCamera ? 1 : 0, 1);
 
-		// The server has both, each with its camera and its microphone
-		this.waitUntilCamerasAndMicrophones(List.of(IOS_APP, MAC));
+		// The server has both, each with its camera, if it publishes one, and its
+		// microphone
+		this.waitUntilTracks(Map.of(IOS_APP, app.publishesCamera ? CAMERA_AND_MICROPHONE
+				: List.of(TrackSource.MICROPHONE), MAC, CAMERA_AND_MICROPHONE));
 
-		// Each decodes the video and receives the audio of the other
-		this.waitUntilRemoteVideoIsDecoded(mac, MAC_WHO, IOS_APP);
+		// Each decodes the video, if any, and receives the audio of the other
+		if (app.publishesCamera) {
+			this.waitUntilRemoteVideoIsDecoded(mac, MAC_WHO, IOS_APP);
+		}
 		this.waitUntilRemoteAudioArrives(mac, MAC_WHO, IOS_APP);
 		this.waitUntilIOSAppReceives(iosApp, MAC);
 
 		// A data message each way: from the app to Safari on the Mac, and back
 		iosApp.tap("send_data");
-		final String expected = "Hello from iOS (kind: RELIABLE)";
+		final String expected = "Hello from " + app + " (kind: RELIABLE)";
 		final long deadline = System.currentTimeMillis() + IOS_WAIT.toMillis();
 		while (!macReceived.contains(expected)) {
 			Assertions.assertTrue(System.currentTimeMillis() < deadline, MAC_WHO
@@ -271,17 +291,17 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Opens the iOS app in the Simulator through Appium, which installs the build
-	 * that -DIOS_APP names (the .app of an iphonesimulator build of
-	 * src/test/resources/ios-app), and waits until it shows its status. The
-	 * Appium server (-DAPPIUM_URL, http://127.0.0.1:4723 by default) runs its
-	 * XCUITest driver, with the prebuilt WebDriverAgent that -DIOS_WDA names, if
-	 * any (otherwise the driver builds it, which takes minutes). Skipped without
-	 * -DIOS_APP.
+	 * that the app's system property names (-DIOS_APP, -DIOS_REACT_NATIVE_APP or
+	 * -DIOS_FLUTTER_APP: the .app of an iphonesimulator build of its directory in
+	 * src/test/resources), and waits until it shows its status. The Appium server
+	 * (-DAPPIUM_URL, http://127.0.0.1:4723 by default) runs its XCUITest driver,
+	 * with the prebuilt WebDriverAgent that -DIOS_WDA names, if any (otherwise the
+	 * driver builds it, which takes minutes). Skipped without that property.
 	 */
-	private OpenViduIOSAppUser openIOSApp() throws Exception {
-		final String app = System.getProperty("IOS_APP", "");
-		Assumptions.assumeFalse(app.isBlank(),
-				"-DIOS_APP names no simulator build of the iOS app (src/test/resources/ios-app)");
+	private OpenViduIOSAppUser openIOSApp(IOSApp iosAppKind) throws Exception {
+		final String app = System.getProperty(iosAppKind.appProperty, "");
+		Assumptions.assumeFalse(app.isBlank(), "-D" + iosAppKind.appProperty + " names no simulator build of the "
+				+ iosAppKind + " app (src/test/resources/" + iosAppKind.directory + ")");
 		final String udid = System.getProperty("IOS_SIMULATOR_UDID", "");
 		// Safari for iOS, which a test of its own may have left open in the iPhone: some
 		// hundred MB, and processor time, that the runner of CI needs for the rest
@@ -322,7 +342,7 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 		final IOSAppUser user = new IOSAppUser("IOSAppUser", 50,
 				URI.create(System.getProperty("APPIUM_URL", "http://127.0.0.1:4723")).toURL(), options);
 		this.browserUsers.add(user);
-		final OpenViduIOSAppUser iosAppUser = new OpenViduIOSAppUser(user);
+		final OpenViduIOSAppUser iosAppUser = new OpenViduIOSAppUser(user, iosAppKind);
 		// Its controls exist once it writes its status, half a second after it starts
 		iosAppUser.waitUntilStatus("the app to show its status", status -> status.has("state"), IOS_WAIT);
 		return iosAppUser;
@@ -335,15 +355,27 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * Connects the app to {@link #ROOM} as {@link #IOS_APP}, with its test tone on
-	 * and its camera with the SDK's default codec (VP8) and no simulcast, and
-	 * waits until both tracks are published and capture: the test pattern's
-	 * frames, and the test tone's level
+	 * Connects the app to {@link #ROOM} as {@link #IOS_APP}. The native app, with
+	 * its test tone on and its camera with the SDK's default codec (VP8) and no
+	 * simulcast, until both tracks are published and capture: the test pattern's
+	 * frames, and the test tone's level. The React Native and Flutter apps, with
+	 * their camera off, until their microphone is published: what it records is not
+	 * checked, since it is silence in CI
 	 */
 	private void connectIOSApp(OpenViduIOSAppUser app) throws Exception {
 		final AccessToken token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 		token.setIdentity(IOS_APP);
 		token.addGrants(new RoomJoin(true), new RoomName(ROOM), new CanPublish(true), new CanSubscribe(true));
+		if (!app.app().publishesCamera) {
+			app.setSwitch("camera", false);
+			app.connect(testappLivekitUrl(), token.toJwt(), null, false);
+			final JsonObject status = app.waitUntilStatus("the Room to be connected with the microphone published",
+					s -> "CONNECTED".equals(OpenViduAndroidAppUser.state(s))
+							&& OpenViduAndroidAppUser.localTrack(s, "audio") != null,
+					IOS_WAIT);
+			log.info("The {} app is connected: {}", app.app(), status);
+			return;
+		}
 		app.setSwitch("test_tone", true);
 		app.connect(testappLivekitUrl(), token.toJwt(), null, false);
 		app.waitUntilStatus("the Room to be connected with the camera and the microphone published",
@@ -479,8 +511,8 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	private void joinBoth() throws Exception {
 		this.joinTestapp(ios, IOS);
 		this.joinTestapp(mac, MAC);
-		this.waitUntilTestappConnected(ios, 1);
-		this.waitUntilTestappConnected(mac, 1);
+		this.waitUntilTestappConnected(ios, 1, 1);
+		this.waitUntilTestappConnected(mac, 1, 1);
 		this.assertPeerConnections(ios, 0, true);
 		this.assertPeerConnections(mac, 0, true);
 	}
@@ -518,17 +550,16 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Waits until testapp instance 0 is connected, has published its camera and
-	 * microphone and has a video and an audio element for each of the given
-	 * number of remote participants
+	 * microphone, and has subscribed to the given number of remote cameras and
+	 * microphones, with a video or an audio element for each
 	 */
-	private void waitUntilTestappConnected(OpenViduTestappUser user, int remoteParticipants) throws Exception {
+	private void waitUntilTestappConnected(OpenViduTestappUser user, int remoteVideos, int remoteAudios)
+			throws Exception {
 		user.getEventManager().waitUntilEventReaches("connected", "RoomEvent", 1);
 		user.getEventManager().waitUntilEventReaches("localTrackPublished", "RoomEvent", 2);
-		user.getEventManager().waitUntilEventReaches("trackSubscribed", "RoomEvent", 2 * remoteParticipants);
-		user.getWaiter().until(
-				ExpectedConditions.numberOfElementsToBe(By.cssSelector("video.remote"), remoteParticipants));
-		user.getWaiter().until(
-				ExpectedConditions.numberOfElementsToBe(By.cssSelector("audio.remote"), remoteParticipants));
+		user.getEventManager().waitUntilEventReaches("trackSubscribed", "RoomEvent", remoteVideos + remoteAudios);
+		user.getWaiter().until(ExpectedConditions.numberOfElementsToBe(By.cssSelector("video.remote"), remoteVideos));
+		user.getWaiter().until(ExpectedConditions.numberOfElementsToBe(By.cssSelector("audio.remote"), remoteAudios));
 	}
 
 	// Media
@@ -750,14 +781,22 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 
 	/**
 	 * Waits until the server has exactly these participants in {@link #ROOM},
-	 * sorted, each with its camera and its microphone. The server lists a track
-	 * once its media arrives, which can be seconds after the client has it
-	 * published
+	 * sorted, each with its camera and its microphone
 	 */
 	private void waitUntilCamerasAndMicrophones(List<String> identities) throws Exception {
-		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
 		Map<String, List<TrackSource>> expected = new TreeMap<>();
-		identities.forEach(identity -> expected.put(identity, List.of(TrackSource.CAMERA, TrackSource.MICROPHONE)));
+		identities.forEach(identity -> expected.put(identity, CAMERA_AND_MICROPHONE));
+		this.waitUntilTracks(expected);
+	}
+
+	/**
+	 * Waits until the server has exactly these participants in {@link #ROOM}, each
+	 * with tracks of exactly these sources (sorted). The server lists a track once
+	 * its media arrives, which can be seconds after the client has it published
+	 */
+	private void waitUntilTracks(Map<String, List<TrackSource>> tracks) throws Exception {
+		final long deadline = System.currentTimeMillis() + WAIT_UNTIL_MAX_MILLIS;
+		final Map<String, List<TrackSource>> expected = new TreeMap<>(tracks);
 		Map<String, List<TrackSource>> sources = participantTrackSources();
 		while (!expected.equals(sources) && System.currentTimeMillis() < deadline) {
 			Thread.sleep(250);
@@ -908,7 +947,7 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 					// line for each attribute it reads, hundreds a second. Nor the
 					// activities that UIKit starts for every touch, nor WebRTC's line for
 					// each STUN packet, ten a second
-					"process == \"OpenViduE2E\" AND eventType == logEvent"
+					"process == \"" + iosApp.app().process + "\" AND eventType == logEvent"
 							+ " AND NOT (subsystem BEGINSWITH \"com.apple.dt\")"
 							+ " AND NOT (subsystem BEGINSWITH \"com.apple.accessibility\")"
 							+ " AND NOT (eventMessage CONTAINS \"STUN\")")

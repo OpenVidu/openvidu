@@ -1,8 +1,10 @@
 /**
  * Joins a LiveKit Room with the URL and token typed in, publishes camera and
- * microphone, and shows every remote video. The e2e test (OpenViduAndroidE2eTest)
- * drives it through Appium by the testID of its views, which Android exposes as
- * their resource-id, and reads, as JSON in the "status" view, its state, its
+ * microphone, and shows every remote video. The e2e tests (OpenViduAndroidE2eTest,
+ * and OpenViduIOSE2eTest in the iOS Simulator) drive it through Appium by the
+ * testID of its views, which Android exposes as their resource-id and iOS as their
+ * accessibility identifier, and read, as JSON in the "status" view (its text, the
+ * accessibility label on iOS), its state, its
  * connection quality, the events it counts, its tracks with what its encoder
  * sends of the camera, those of each remote participant with what WebRTC
  * receives and decodes of each, and the data messages it received:
@@ -132,7 +134,8 @@ function sameVideos(a, b) {
 // JavaScript code starts. StatusBar.currentHeight, read once at that start, was then 0:
 // the URL field stayed under the status bar, where Appium does not find it. As React
 // Native's template does, SafeAreaProvider draws the app once it has the sizes of the
-// bars, and again whenever they change
+// bars, and again whenever they change. On iOS it gives the iPhone's safe area the
+// same way: the status bar with the notch or the Dynamic Island, and the home indicator
 export default function App() {
   return (
     <SafeAreaProvider>

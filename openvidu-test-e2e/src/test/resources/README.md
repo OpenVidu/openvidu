@@ -457,7 +457,9 @@ How the test drives them:
 `react-native-app/` and `flutter-app/` are the simplest apps of the other two
 LiveKit SDKs for Android: React Native (`@livekit/react-native`, which runs
 `livekit-client` on `@livekit/react-native-webrtc`) and Flutter
-(`livekit_client`). Five tests of the native app run with each of them as well,
+(`livekit_client`). They have iOS projects as well, for the iOS tests (see
+[React Native and Flutter apps on iOS](#react-native-and-flutter-apps-on-ios)).
+Five tests of the native app run with each of them as well,
 the same test with the same steps and checks (`@EnumSource(AndroidApp.class)`):
 the app with Chrome and Firefox (each plays the others' video and audio, the
 server has the three participants and the app's tracks, everybody sees the
@@ -562,8 +564,8 @@ app too).
 `/opt/flutter/versions` names them, and the build logs it. A package an app
 needs and the image lacks is downloaded by the Android Gradle plugin at every
 build, which only takes longer. Dependabot updates both apps' packages (see
-above); a React Native release (0.x) usually changes the Android files of its
-template as well, and the image's arguments with them, so apply its diff
+above); a React Native release (0.x) usually changes the Android and iOS files of
+its template as well, and the image's arguments with them, so apply its diff
 ([Upgrade Helper](https://react-native-community.github.io/upgrade-helper/))
 before merging.
 
@@ -622,8 +624,67 @@ properties:
 optionally `IOS_WDA` (a prebuilt `WebDriverAgentRunner-Runner.app`, from
 `appium driver run xcuitest download-wda -- --kind sim --platform iOS --outdir <dir>`;
 without it the driver builds WebDriverAgent itself) and `APPIUM_URL` (default
-`http://127.0.0.1:4723`). Without `IOS_APP` the app tests are skipped. The
-workflow `.github/workflows/openvidu-e2e-ios-tests.yml` does all of it.
+`http://127.0.0.1:4723`). Without `IOS_APP` the native app's test is skipped.
+The workflow `.github/workflows/openvidu-e2e-ios-tests.yml` does all of it.
+
+## React Native and Flutter apps on iOS
+
+The React Native and Flutter apps of the Android tests (see
+[React Native and Flutter apps](#react-native-and-flutter-apps)) run in the
+iPhone as well, the same apps, with an iOS project each: `iosAppTest` runs for
+the three iOS apps (`@EnumSource(IOSApp.class)`). React Native exposes a
+`testID`, and Flutter a `Semantics(identifier: ...)`, as the accessibility
+identifier of the view, so the test finds their controls as it finds the native
+app's; it reads the status as the accessibility label of the `status` text, which
+iOS gives its text as, and taps each field before typing, as on Android.
+
+The Simulator has no camera, and these apps capture from the devices, as on
+Android (the native app draws a test pattern and mixes a test tone into a
+microphone that opens no device). So the test turns their `camera` switch off
+before connecting, and they publish their microphone only, which records silence
+in CI: the server must have the microphone only, Safari on the Mac must receive
+its audio and play it out, and nothing checks the app's video. The rest is as
+for the native app: each decodes the video of Safari on the Mac and receives its
+audio, a data message each way, and the app leaves. The workflow grants them the
+microphone (`xcrun simctl privacy ... grant microphone`), and Appium accepts any
+dialog of iOS that comes up anyway.
+
+The iOS projects, and what was changed in them from what their tools write:
+
+- `react-native-app/ios/`: React Native's template for the release of
+  `package.json` (`@react-native-community/template`), with `HelloWorld` named
+  `OpenViduE2E` as the React Native CLI does, the bundle id
+  `io.openvidu.test.reactnative`, the permissions of the native app in
+  `Info.plist` (camera, microphone, local network, and plain `ws://` to the
+  server), `LivekitReactNative.setup()` in `AppDelegate.swift`, as the SDK asks,
+  and LiveKit's spec repo in the `Podfile` (the SDK's WebRTC pod,
+  `LiveKitWebRTC`, will only be published there once the CocoaPods trunk takes no
+  new pods). `@react-native-community/cli-platform-ios` is in `package.json` for
+  the autolinking of the pods, which installs `react-native-safe-area-context`
+  too: the app's padding is the iPhone's safe area, as it is the size of the
+  system bars on Android.
+- `flutter-app/ios/`: what `flutter create --platforms ios` of the image's
+  Flutter writes, with the bundle id `io.openvidu.test.flutter` and the same
+  permissions. Its plugins (`livekit_client`, `flutter_webrtc`) come as Swift
+  packages, as Flutter takes them by default, so it needs no CocoaPods.
+
+To build them for the Simulator, on a Mac with Xcode, CocoaPods and the Flutter
+of the image (the workflow downloads it):
+
+```bash
+cd react-native-app && npm ci && cd ios && pod install
+xcodebuild -workspace OpenViduE2E.xcworkspace -scheme OpenViduE2E -configuration Release \
+  -destination "platform=iOS Simulator,name=iPhone 17" -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO build
+cd ../../flutter-app && flutter build ios --simulator --debug
+```
+
+A release build of the React Native app carries its JavaScript bundle, so it
+needs no Metro; Flutter builds for the Simulator in debug mode only, which runs
+on its own all the same. The properties `IOS_REACT_NATIVE_APP` and
+`IOS_FLUTTER_APP` name the two `.app` (`build/Build/Products/Release-iphonesimulator/OpenViduE2E.app`
+and `build/ios/iphonesimulator/Runner.app`); without one, the test of that app is
+skipped. The workflow builds and tests them in a job of their own.
 
 # Other files
 

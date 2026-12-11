@@ -1,8 +1,10 @@
 /// Joins a LiveKit Room with the URL and token typed in, publishes camera and
-/// microphone, and shows every remote video. The e2e test (OpenViduAndroidE2eTest)
-/// drives it through Appium by the semantics identifier of its widgets, which
-/// Android exposes as their resource-id, and reads, as JSON in the "status"
-/// widget, its state, its connection quality, the events it counts, its tracks
+/// microphone, and shows every remote video. The e2e tests (OpenViduAndroidE2eTest,
+/// and OpenViduIOSE2eTest in the iOS Simulator) drive it through Appium by the
+/// semantics identifier of its widgets, which Android exposes as their resource-id
+/// and iOS as their accessibility identifier, and read, as JSON in the "status"
+/// widget (its content-desc on Android, its accessibility label on iOS), its
+/// state, its connection quality, the events it counts, its tracks
 /// with what its encoder sends of the camera, those of each remote participant
 /// with what WebRTC receives and decodes of each, and the data messages it
 /// received:
