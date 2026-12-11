@@ -4546,10 +4546,19 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Thread.sleep(30000);
 		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
 		log.info("Downlink limit statistics: {}", limitStats);
-		Assertions.assertTrue(limitStats.matches(".*dropped [1-9].*"),
-				"The limit dropped no packet, so the media did not go through it: " + limitStats);
+		this.assertLimitCarriedMedia(limitStats, 60);
 
 		this.waitUntilSubscribersDecode1280(user, 40, "after the limit");
+	}
+
+	// The SFU may lower the video before the queue of a limit overflows, so a limit
+	// need not drop anything. What shows that the media went through it is the
+	// packets it got: at least 10 a second, more than RTCP and STUN alone send and
+	// less than a video sends on its lowest layer
+	private void assertLimitCarriedMedia(String limitStats, int seconds) {
+		final long packets = NetworkConditioner.impairedUdpPackets(limitStats);
+		Assertions.assertTrue(packets >= 10L * seconds, "The limit got " + packets + " packets in " + seconds
+				+ " s, so the media did not go through it: " + limitStats);
 	}
 
 	private void waitUntilSubscribersDecode1280(OpenViduTestappUser user, int seconds, String when)
@@ -4723,8 +4732,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		final JsonObject limitedLayer = this.getSubscriberVideoLayer(limited, limitedVideo);
 		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
 		log.info("Downlink limit statistics: {}", limitStats);
-		Assertions.assertTrue(limitStats.matches(".*dropped [1-9].*"),
-				"The limit dropped no packet, so the media did not go through it: " + limitStats);
+		this.assertLimitCarriedMedia(limitStats, 30);
 
 		final String summary = "The other subscriber was degraded in " + degraded.size() + " of " + samples
 				+ " samples " + degraded + ", decoding " + this.layerDelta(limitStart, layer, "framesDecoded")

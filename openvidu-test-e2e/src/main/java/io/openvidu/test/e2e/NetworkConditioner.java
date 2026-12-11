@@ -3,6 +3,7 @@ package io.openvidu.test.e2e;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -62,6 +63,11 @@ public class NetworkConditioner {
 	// per port, so a huge range would be slow and fragile. The SFU RTC range (e.g.
 	// 7900-7999) is 100 ports. This value covers it.
 	private static final int MAX_EXPANDED_PORTS = 1024;
+
+	// The packets sent and dropped by the netem of impairUdp(), handle 30:, in the
+	// output of tc -s qdisc show
+	private static final Pattern IMPAIRED_UDP_STATS = Pattern
+			.compile("qdisc netem 30: .*?Sent \\d+ bytes (\\d+) pkt \\(dropped (\\d+)", Pattern.DOTALL);
 
 	// Names of the running Pumba containers, to stop them all on clear(). A test
 	// may run several at once: each Pumba iptables command drops a single L4
@@ -517,6 +523,18 @@ public class NetworkConditioner {
 	public static String loseInboundUdp(String targetContainer, int lossPercent) {
 		log.info("Dropping {}% of the UDP that reaches container {}", lossPercent, targetContainer);
 		return impairUdp(targetContainer, true, lossPercent == 0 ? null : "loss " + lossPercent + "%");
+	}
+
+	/**
+	 * The packets that reached the netem of {@link #limitInboundUdp},
+	 * {@link #limitOutboundUdp} or {@link #loseInboundUdp} since it was installed,
+	 * whether it sent or dropped them, read from the statistics that those methods
+	 * return. Only the UDP from or to the SFU's media ports reaches it. -1 when the
+	 * statistics show no such netem.
+	 */
+	public static long impairedUdpPackets(String stats) {
+		final Matcher netem = IMPAIRED_UDP_STATS.matcher(stats);
+		return netem.find() ? Long.parseLong(netem.group(1)) + Long.parseLong(netem.group(2)) : -1;
 	}
 
 	// The netem of the UDP that reaches the container, on the host side of its veth,
