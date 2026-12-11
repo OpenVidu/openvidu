@@ -24,21 +24,71 @@ import io.appium.java_client.ios.IOSDriver;
 import io.openvidu.test.browsers.IOSAppUser;
 
 /**
- * The iOS app of src/test/resources/ios-app, built with the LiveKit Swift SDK,
- * driven through Appium (XCUITest) by the accessibility identifiers of its
- * views, as {@link OpenViduAndroidAppUser} drives the Android app: it types the
- * LiveKit URL and token into the app, taps its buttons and switches, and reads
- * the JSON status the app shows as the accessibility value of its "status" view.
- * The status has the fields of the native Android app's, with "sdk" ("swift")
- * and "sdkVersion", and the inbound-rtp stats of the remote audio as well
- * ("inbound" of each remote track): read it with the static helpers of
- * {@link OpenViduAndroidAppUser}.
+ * An iOS app of the tests ({@link IOSApp}), driven through Appium (XCUITest) by
+ * the accessibility identifiers of its views, as {@link OpenViduAndroidAppUser}
+ * drives the Android apps: it types the LiveKit URL and token into the app, taps
+ * its buttons and switches, and reads the JSON status the app shows in its
+ * "status" view. The status has the fields of the Android apps', and the
+ * inbound-rtp stats of the remote audio as well ("inbound" of each remote
+ * track): read it with the static helpers of {@link OpenViduAndroidAppUser}.
  *
- * In the iOS Simulator the app's camera track sends a generated picture
- * (640x360 at 15 fps, VP8 simulcast in two layers) and its microphone track the test tone, when it is on:
- * the Simulator has no camera, and the app's audio uses no device of the Mac.
+ * In the iOS Simulator the native app's camera track sends a generated picture
+ * (320x180 at 15 fps, a single layer as the tests publish it) and its
+ * microphone track the test tone, when it is on: the Simulator has no camera,
+ * and that app's audio uses no device of the Mac. The React Native and Flutter
+ * apps capture from the devices, as on Android: they publish their microphone
+ * only, which records silence in CI, and the test turns their camera off
+ * before connecting.
  */
 public class OpenViduIOSAppUser {
+
+	/**
+	 * The iOS apps of src/test/resources, each the same project as for Android
+	 * (except the native one), built for the Simulator by the workflow of the iOS
+	 * tests: the test of each is skipped when the system property that names its
+	 * .app is not set. Its name is the SDK's, as in {@link OpenViduTestE2e.AndroidApp}, which the
+	 * app's data message says ("Hello from iOS")
+	 */
+	public enum IOSApp {
+
+		/** src/test/resources/ios-app, LiveKit Swift SDK */
+		NATIVE("iOS", "IOS_APP", "ios-app", "OpenViduE2E", true),
+		/** src/test/resources/react-native-app, LiveKit React Native SDK */
+		REACT_NATIVE("React Native", "IOS_REACT_NATIVE_APP", "react-native-app", "OpenViduE2E", false),
+		/** src/test/resources/flutter-app, LiveKit Flutter SDK */
+		FLUTTER("Flutter", "IOS_FLUTTER_APP", "flutter-app", "Runner", false);
+
+		private final String sdk;
+
+		/** The system property with the path of the .app of a simulator build */
+		public final String appProperty;
+
+		/** Its directory in src/test/resources */
+		public final String directory;
+
+		/** The name of its process in the iPhone, for its log */
+		public final String process;
+
+		/**
+		 * Whether it publishes a camera in the Simulator, which has none: only the
+		 * native app, which draws a test pattern, and mixes a test tone into its
+		 * microphone
+		 */
+		public final boolean publishesCamera;
+
+		IOSApp(String sdk, String appProperty, String directory, String process, boolean publishesCamera) {
+			this.sdk = sdk;
+			this.appProperty = appProperty;
+			this.directory = directory;
+			this.process = process;
+			this.publishesCamera = publishesCamera;
+		}
+
+		@Override
+		public String toString() {
+			return this.sdk;
+		}
+	}
 
 	private static final Logger log = LoggerFactory.getLogger(OpenViduIOSAppUser.class);
 
@@ -49,8 +99,15 @@ public class OpenViduIOSAppUser {
 
 	private final IOSAppUser appUser;
 
-	public OpenViduIOSAppUser(IOSAppUser appUser) {
+	private final IOSApp app;
+
+	public OpenViduIOSAppUser(IOSAppUser appUser, IOSApp app) {
 		this.appUser = appUser;
+		this.app = app;
+	}
+
+	public IOSApp app() {
+		return this.app;
 	}
 
 	public IOSDriver getDriver() {
@@ -59,14 +116,21 @@ public class OpenViduIOSAppUser {
 
 	/**
 	 * Sets the publishing options, types the LiveKit URL and the access token and
-	 * taps "Connect". The app then publishes its camera with the given video codec
-	 * ("vp8", "vp9" or "av1"; null for the SDK's default, VP8) and its microphone.
+	 * taps "Connect". The app then publishes its camera, if its switch is on, with
+	 * the given video codec ("vp8", "vp9" or "av1"; null for the SDK's default,
+	 * VP8), and its microphone. Only the native app has the codec and simulcast
+	 * options: the others publish with the SDK's defaults
 	 */
 	public void connect(String livekitUrl, String token, String videoCodec, boolean simulcast) {
-		if (videoCodec != null) {
-			this.type("codec", videoCodec);
+		if (this.app == IOSApp.NATIVE) {
+			if (videoCodec != null) {
+				this.type("codec", videoCodec);
+			}
+			this.setSwitch("simulcast", simulcast);
+		} else {
+			Assertions.assertTrue(videoCodec == null && !simulcast,
+					"The " + this.app + " app has no codec nor simulcast option");
 		}
-		this.setSwitch("simulcast", simulcast);
 		this.type("url", livekitUrl);
 		this.type("token", token);
 		this.tap("connect");
@@ -79,10 +143,11 @@ public class OpenViduIOSAppUser {
 
 	/**
 	 * Turns a switch of the app on or off, and checks that it is: "simulcast" and
-	 * "test_tone" (the tone mixed into what the microphone track sends) apply when
-	 * connecting; "camera" and "microphone" mute and unmute the published tracks;
-	 * and "large_videos" (320x180 points instead of 160x90) and "show_videos"
-	 * resize and hide the remote videos, which adaptive stream follows.
+	 * "test_tone" (the tone mixed into what the microphone track sends) of the
+	 * native app apply when connecting; "camera" and "microphone" mute and unmute
+	 * the published tracks, and before connecting, say whether to publish them;
+	 * and "large_videos" and "show_videos" resize and hide the remote videos,
+	 * which adaptive stream follows.
 	 */
 	public void setSwitch(String id, boolean on) {
 		if (isOn(this.view(id)) == on) {
@@ -129,11 +194,12 @@ public class OpenViduIOSAppUser {
 			log.warn("Switch {} of the iOS app is still {} after {}", id, on ? "off" : "on", gesture.getKey());
 		}
 		Assertions.fail("Could not turn " + (on ? "on" : "off") + " switch " + id + " of the iOS app with "
-				+ String.join(", ", gestures.keySet()));
+				+ String.join(", ", gestures.keySet()) + ". Its value: " + this.view(id).getAttribute("value"));
 	}
 
 	private static boolean isOn(WebElement toggle) {
-		// The value of a UISwitch is "1" or "0"
+		// The value of a UISwitch is "1" or "0", and so is that of a Switch of React
+		// Native (a UISwitch) and of Flutter (whose accessibility element is one)
 		return "1".equals(toggle.getAttribute("value"));
 	}
 
@@ -142,8 +208,15 @@ public class OpenViduIOSAppUser {
 		this.view(id).click();
 	}
 
+	/**
+	 * The status of the app: the accessibility value of its "status" view in the
+	 * native app, and the text of a Text in the React Native and Flutter apps,
+	 * which iOS gives as its accessibility label
+	 */
 	public JsonObject getStatus() {
-		return JsonParser.parseString(this.view("status").getAttribute("value")).getAsJsonObject();
+		final WebElement status = this.view("status");
+		return JsonParser.parseString(status.getAttribute(this.app == IOSApp.NATIVE ? "value" : "label"))
+				.getAsJsonObject();
 	}
 
 	/**
@@ -183,11 +256,18 @@ public class OpenViduIOSAppUser {
 
 	/**
 	 * Types the text into the field and checks that it holds exactly that: the
-	 * keyboard of iOS can change what is typed (the app turns its corrections off)
+	 * keyboard of iOS can change what is typed (the apps turn its corrections off).
+	 * The field of a React Native or Flutter app is tapped first, as on Android,
+	 * so that it has the keyboard's focus before XCUITest types
 	 */
 	private void type(String id, String text) {
 		WebElement input = this.view(id);
-		input.clear();
+		if (this.app != IOSApp.NATIVE) {
+			input.click();
+		}
+		if (!valueOf(input).isEmpty()) {
+			input.clear();
+		}
 		if (text != null && !text.isEmpty()) {
 			input.sendKeys(text);
 		}

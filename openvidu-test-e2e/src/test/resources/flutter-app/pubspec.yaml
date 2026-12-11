@@ -1,5 +1,5 @@
 name: openvidu_e2e
-description: The simplest app with the LiveKit Flutter SDK, for the Android e2e tests of openvidu-test-e2e (OpenViduAndroidE2eTest)
+description: The simplest app with the LiveKit Flutter SDK, for the Android and iOS e2e tests of openvidu-test-e2e (OpenViduAndroidE2eTest, OpenViduIOSE2eTest)
 publish_to: 'none'
 version: 1.0.0+1
 
