@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { createKeyMaterialFromString, deriveKeys } from 'livekit-client';
+import { createKeyMaterialFromString, deriveKeys, KeyProviderOptions } from 'livekit-client';
 import { Subject, takeUntil } from 'rxjs';
 import { OpenViduComponentsConfigService } from '../config/directive-config.service';
 
@@ -21,6 +21,19 @@ export class E2eeService {
 	private static readonly ENCRYPTION_ALGORITHM = 'AES-GCM';
 	private static readonly IV_LENGTH = 12;
 	private static readonly SALT = 'livekit-e2ee-data'; // Salt for HKDF key derivation
+	/**
+	 * deriveKeys reads only ratchetSalt (the HKDF salt) and keySize from these options;
+	 * the other fields are required by the type and hold LiveKit's defaults.
+	 * keySize must stay 128 so that clients with older versions derive the same key.
+	 */
+	private static readonly KEY_DERIVATION_OPTIONS: KeyProviderOptions = {
+		sharedKey: true,
+		ratchetSalt: E2eeService.SALT,
+		ratchetWindowSize: 8,
+		failureTolerance: 10,
+		keyringSize: 16,
+		keySize: 128
+	};
 
 	private decryptionCache = new Map<string, string>();
 	private destroy$ = new Subject<void>();
@@ -58,7 +71,7 @@ export class E2eeService {
 			const keyMaterial = await createKeyMaterialFromString(passphrase);
 
 			// Use LiveKit's deriveKeys to get encryption key (HKDF)
-			const derivedKeys = await deriveKeys(keyMaterial, E2eeService.SALT);
+			const derivedKeys = await deriveKeys(keyMaterial, E2eeService.KEY_DERIVATION_OPTIONS);
 
 			// Store the encryption key for use in encrypt/decrypt operations
 			this.encryptionKey = derivedKeys.encryptionKey;
