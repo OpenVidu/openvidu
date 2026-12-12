@@ -1468,7 +1468,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		log.info("ConnectionQuality short publisher outage keeps its session");
 
-		final int OUTAGE_SECONDS = 18;
+		final int RECONNECTION_TIMEOUT_SECONDS = 45;
 
 		// PunchbagUser publishes with video optimizations and RegularUser only
 		// subscribes to it
@@ -1476,30 +1476,59 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		OpenViduTestappUser punchbagUser = users.getLeft();
 		OpenViduTestappUser regularUser = users.getRight();
 
-		// Cut the publisher's media uplink for a while, keeping its signaling up: a
-		// short network outage on the publisher's side. Its quality may well go LOST,
-		// but once the network is back its session must go on (resumed, not left and
-		// joined again)
+		// Cut the publisher's media uplink, keeping its signaling up: a network outage
+		// on the publisher's side that outlasts the ICE timeouts, so livekit-client
+		// resumes the session (a new signaling connection and an ICE restart). Its
+		// quality may well go LOST, but its session must go on (resumed, not left and
+		// joined again). The outage ends as soon as the publisher starts to reconnect:
+		// - The ICE restart of the resume must find the network back. LiveKit may limit
+		// it to TCP and give it 5 s to connect (its fallback for an ICE connection that
+		// fails in its first 90 s), and a restart that began while the network was
+		// still cut ended in a full reconnection that only the test's timing caused.
+		// - The resume cancels the full reconnection that livekit-client (>= 2.22)
+		// makes 10 s after its own quality is LOST. An outage lifted before ICE fails
+		// leaves that countdown racing the server's report of the recovery instead
+		CompletableFuture<String> reconnection = new CompletableFuture<>();
+		final List<String> reconnectionEvents = List.of("signalReconnecting", "reconnecting");
+		for (String event : reconnectionEvents) {
+			punchbagUser.getEventManager().on(0, event, "RoomEvent", e -> reconnection.complete(event));
+		}
+		final long outageStart = System.currentTimeMillis();
 		NetworkConditioner.blackoutOutbound(getNetemContainerName(punchbagUser),
-				NetworkConditioner.SFU_RTC_PORT_RANGE, OUTAGE_SECONDS);
+				NetworkConditioner.SFU_RTC_PORT_RANGE, RECONNECTION_TIMEOUT_SECONDS);
+		final String firstReconnectionEvent;
+		final long reconnectionMs;
 		try {
-			Thread.sleep(OUTAGE_SECONDS * 1000L);
+			firstReconnectionEvent = reconnection.get(RECONNECTION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+			reconnectionMs = System.currentTimeMillis() - outageStart;
+		} catch (TimeoutException e) {
+			Assertions.fail("PunchbagUser did not start to reconnect within " + RECONNECTION_TIMEOUT_SECONDS
+					+ " s of losing its network");
+			return;
 		} finally {
 			NetworkConditioner.clear();
+			for (String event : reconnectionEvents) {
+				punchbagUser.getEventManager().off(0, event, "RoomEvent");
+			}
 		}
+		final long outageMs = System.currentTimeMillis() - outageStart;
+		log.info("PunchbagUser started to reconnect ({}) {} ms into its outage, which ended {} ms after it began",
+				firstReconnectionEvent, reconnectionMs, outageMs);
 
 		waitUntilConnectionQuality(regularUser, 0, "PunchbagUser", q -> q.contains("good") || q.contains("excellent"),
 				45, "Expected the publisher's connection quality to RECOVER after the outage");
-		// livekit-client (>= 2.22) does a full reconnect 10 s after its own quality is
-		// LOST, unless a better quality arrives first: leave time for a late one
+		// Leave time for a late full reconnection: livekit-client makes it 10 s after
+		// its own quality is LOST
 		Thread.sleep(15000);
 
 		int participantDisconnected = regularUser.getEventManager().getNumEvents("participantDisconnected-RoomEvent")
 				.get();
 		Assertions.assertEquals(0, participantDisconnected,
-				"PunchbagUser left and joined again after a " + OUTAGE_SECONDS + " s outage instead of keeping its "
+				"PunchbagUser left and joined again after a " + outageMs + " ms outage instead of keeping its "
 						+ "session (localTrackPublished: "
 						+ punchbagUser.getEventManager().getNumEvents("localTrackPublished-RoomEvent").get()
+						+ ", signalReconnecting: "
+						+ punchbagUser.getEventManager().getNumEvents("signalReconnecting-RoomEvent").get()
 						+ ", reconnecting: "
 						+ punchbagUser.getEventManager().getNumEvents("reconnecting-RoomEvent").get()
 						+ ", reconnected: "
