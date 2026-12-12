@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,7 +36,9 @@ import io.openvidu.test.e2e.OpenViduTestE2e.AndroidApp;
  * opening one is listed apart. What a test did not take as a failure is listed
  * too, with the platforms of its test: a check that it could not make on the
  * machine (see {@link #notChecked(String)}), and a crash of an Android app in
- * its LiveKit SDK that it recovered from (see {@link #appCrashed(String)}).
+ * its LiveKit SDK that it recovered from (see {@link #appCrashed(String)}). A
+ * failure that came after the emulator lost its network says so (see
+ * {@link #failedAfterNetworkOutage(String)}).
  */
 public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, TestWatcher, AfterAllCallback {
 
@@ -64,6 +67,9 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	private static final List<String> failedWithoutPlatform = new ArrayList<>();
 	private static final Map<Note, Map<Platform, List<String>>> notes = new EnumMap<>(Note.class);
 	private static final List<Map.Entry<Note, String>> notesInTest = new ArrayList<>();
+	// The failed tests, by name, that failed after the emulator lost its network, and how it lost it
+	private static final Map<String, String> failedAfterOutage = new HashMap<>();
+	private static String outageBeforeFailure;
 
 	/** What a test did not take as a failure, listed under the table */
 	private enum Note {
@@ -148,6 +154,16 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	}
 
 	/**
+	 * The test that is running fails after the emulator lost its network during it
+	 * (its Wi-Fi went down, not because the test turned it off), which the tests of
+	 * the Android browsers do not wait out. It is still a failure: the table says
+	 * so next to it, to tell it apart from one with the network up
+	 */
+	public static void failedAfterNetworkOutage(String outage) {
+		outageBeforeFailure = outage;
+	}
+
+	/**
 	 * An Android app's LiveKit SDK did not complete a reconnection with its first
 	 * join and joined once more, as it does on its own within its reconnection
 	 * window, and the test waited for it
@@ -178,12 +194,15 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		failedWithoutPlatform.clear();
 		notes.clear();
 		notesInTest.clear();
+		failedAfterOutage.clear();
+		outageBeforeFailure = null;
 	}
 
 	@Override
 	public void beforeEach(ExtensionContext context) {
 		opened.clear();
 		notesInTest.clear();
+		outageBeforeFailure = null;
 	}
 
 	@Override
@@ -195,6 +214,9 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 	public void testFailed(ExtensionContext context, Throwable cause) {
 		if (opened.isEmpty()) {
 			failedWithoutPlatform.add(context.getDisplayName());
+		}
+		if (outageBeforeFailure != null) {
+			failedAfterOutage.put(context.getDisplayName(), outageBeforeFailure);
 		}
 		record(context, failed);
 	}
@@ -215,6 +237,7 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		}
 		opened.clear();
 		notesInTest.clear();
+		outageBeforeFailure = null;
 	}
 
 	@Override
@@ -239,6 +262,11 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 				result(passedTests, failedTests, skippedTests)));
 		for (Platform platform : Platform.values()) {
 			List<String> counts = new ArrayList<>();
+			long afterOutage = failed.getOrDefault(platform, List.of()).stream().filter(failedAfterOutage::containsKey)
+					.count();
+			if (afterOutage > 0) {
+				counts.add(afterOutage + " after a network outage of the emulator");
+			}
 			for (Note note : Note.values()) {
 				int count = size(notes.getOrDefault(note, Map.of()), platform);
 				if (count > 0) {
@@ -252,11 +280,11 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 		List<String> failures = new ArrayList<>();
 		for (Platform platform : Platform.values()) {
 			for (String test : failed.getOrDefault(platform, List.of())) {
-				failures.add(test + " (" + platform.label + ")");
+				failures.add(test + " (" + platform.label + ")" + afterOutage(test));
 			}
 		}
 		for (String test : failedWithoutPlatform) {
-			failures.add(test + " (before opening an Android platform)");
+			failures.add(test + " (before opening an Android platform)" + afterOutage(test));
 		}
 		if (!failures.isEmpty()) {
 			md.append("\nFailed:\n");
@@ -275,6 +303,12 @@ public class AndroidResults implements BeforeAllCallback, BeforeEachCallback, Te
 			}
 		}
 		return md.toString();
+	}
+
+	// How a failed test that failed after the emulator lost its network lost it, or nothing
+	private static String afterOutage(String test) {
+		String outage = failedAfterOutage.get(test);
+		return outage == null ? "" : ": after the emulator lost its network (" + outage + ")";
 	}
 
 	// Every test once, though it may count for several platforms

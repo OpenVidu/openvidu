@@ -1337,13 +1337,23 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * Runs the body of a test with an Android browser, and if it fails saves a
 	 * screenshot of the page in the browser (see {@link #ANDROID_SCREENSHOTS_DIR}),
 	 * logs the emulator's logcat and output, and has the next test boot a new
-	 * emulator, before failing
+	 * emulator, before failing. A failure after the emulator lost its network says
+	 * so, in its message and in the results table: the tests of the Android
+	 * browsers do not wait that out, as the app tests do, because a wait started
+	 * again halfway through a test could leave its later steps on stale state, and
+	 * because a real failure that happened at the same time would pass. In CI run
+	 * 48977128933 the emulator's Wi-Fi went down (beacon loss) 3 s after Chrome for
+	 * Android published its camera, on a runner where the emulator took 268 s to
+	 * boot, and the server never had the camera
 	 */
 	private void withAndroidBrowserDiagnostics(String who, OpenViduTestappUser android, AndroidTestBody body)
 			throws Exception {
 		try {
 			body.run();
 		} catch (Exception | AssertionError e) {
+			// No test of an Android browser changes the emulator's network, so any change
+			// since the test started is an outage. It logs how the Wi-Fi went down
+			final String outage = androidNetworkOutage();
 			try {
 				Files.createDirectories(ANDROID_SCREENSHOTS_DIR);
 				Path screenshot = ANDROID_SCREENSHOTS_DIR
@@ -1362,6 +1372,12 @@ public class OpenViduAndroidE2eTest extends AbstractOpenViduTestappE2eTest {
 			}
 			log.error("Android diagnostics:\n{}", androidDiagnostics());
 			discardAndroidEmulator();
+			if (outage != null) {
+				AndroidResults.failedAfterNetworkOutage(outage);
+				// A TimeoutException of a wait has no message: its class says what happened
+				throw new AssertionError("Failed after the Android emulator lost its network during the test ("
+						+ outage + "): " + (e.getMessage() != null ? e.getMessage() : e.toString()), e);
+			}
 			throw e;
 		}
 	}
