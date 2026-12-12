@@ -292,8 +292,8 @@ catalogs:
       specifier: 8.3.1
       version: 8.3.1
     jose:
-      specifier: 6.3.0
-      version: 6.3.0
+      specifier: 6.3.1
+      version: 6.3.1
     jsdom:
       specifier: 31.0.1
       version: 31.0.1
@@ -337,8 +337,8 @@ catalogs:
       specifier: 3.19.0
       version: 3.19.0
     write-excel-file:
-      specifier: 4.1.8
-      version: 4.1.8
+      specifier: 4.1.9
+      version: 4.1.9
     zod:
       specifier: 4.6.7
       version: 4.6.7
@@ -406,7 +406,7 @@ importers:
         version: 8.3.1(reflect-metadata@0.2.2)
       jose:
         specifier: 'catalog:'
-        version: 6.3.0
+        version: 6.3.1
       mongodb:
         specifier: 'catalog:'
         version: 7.10.0
@@ -542,7 +542,7 @@ importers:
         version: 2.9.1
       write-excel-file:
         specifier: 'catalog:'
-        version: 4.1.8
+        version: 4.1.9
     devDependencies:
       '@angular/build':
         specifier: 'catalog:'
@@ -618,7 +618,7 @@ importers:
         version: 2.9.1
       write-excel-file:
         specifier: 'catalog:'
-        version: 4.1.8
+        version: 4.1.9
 
   dashboard-ce/tools/data-generator:
     dependencies:
@@ -3120,8 +3120,8 @@ packages:
   fecha@4.2.3:
     resolution: {integrity: sha512-OP2IUU6HeYKJi3i0z4A19kHMQoLVs4Hc+DPqqxI2h/DPZHTm/vjsfC6P0b4jCMy14XizLBqvndQ+UilD7707Jw==}
 
-  fflate@0.8.3:
-    resolution: {integrity: sha512-tbZNuJrLwGUp3zshBtdy4W+ORxZuIh8a5ilyIEQDC5rY1f3U20JMry0Ll3WBzU58EZKsEuJFXhb5gwv8CsPvgA==}
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
 
   file-entry-cache@11.1.5:
     resolution: {integrity: sha512-+PFTHITI08JIGhnNpGNI8T8inUpgZfk3GNEqfT9R2zZV2iFXg3CvqzSl/uEhs7TSGujYRELEANyDvS8Fj7+S7Q==}
@@ -3390,8 +3390,8 @@ packages:
   jackspeak@3.4.3:
     resolution: {integrity: sha512-OGlZQpz2yfahA/Rd1Y8Cd9SIEsqvXkLVoSw/cgwhnhFMDbsQFeZYoJJ7bIZBS9BcamUW96asq/npPWugM+RQBw==}
 
-  jose@6.3.0:
-    resolution: {integrity: sha512-LlJZRLi7aBKfJWPFaikQ28HrxWWDU6a0j6zW0L/N+4rpZ5zdTWuf6QlBwGlsJufZuh/rajqt1Hx4JIZ6LaSqFg==}
+  jose@6.3.1:
+    resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
   js-tokens@10.0.0:
     resolution: {integrity: sha512-lM/UBzQmfJRo9ABXbPWemivdCW8V2G8FHaHdypQaIy523snUjog0W71ayWXTjiR+ixeMyVHN2XcpnTd/liPg/Q==}
@@ -4673,8 +4673,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  write-excel-file@4.1.8:
-    resolution: {integrity: sha512-EGv3LW5RAkNAnxjhj46mt/mPQkYkq8+UYnPw5JfUmFqhNoqfknN1auGMxefzJwNxyFNVOzo7Jj90FPHvFj7WEg==}
+  write-excel-file@4.1.9:
+    resolution: {integrity: sha512-B04QMf1Yv+6C2+GoEvGEKofaD1ljw4Ebm/lSGzv0QJHI+FY5dDLfoMd1WSGTP/BMNUrM4hxqjvjF4Urd5C3YXA==}
     engines: {node: '>=18'}
 
   xml-name-validator@5.0.0:
@@ -7048,7 +7048,7 @@ snapshots:
 
   fecha@4.2.3: {}
 
-  fflate@0.8.3: {}
+  fflate@0.8.4: {}
 
   file-entry-cache@11.1.5:
     dependencies:
@@ -7311,7 +7311,7 @@ snapshots:
     optionalDependencies:
       '@pkgjs/parseargs': 0.11.0
 
-  jose@6.3.0: {}
+  jose@6.3.1: {}
 
   js-tokens@10.0.0: {}
 
@@ -8660,10 +8660,10 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  write-excel-file@4.1.8:
+  write-excel-file@4.1.9:
     dependencies:
       archiver-node: 8.0.9
-      fflate: 0.8.3
+      fflate: 0.8.4
     transitivePeerDependencies:
       - bare-abort-controller
       - bare-buffer
