@@ -41,6 +41,7 @@ import org.apache.commons.lang3.tuple.Triple;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
+import org.openqa.selenium.WebDriverException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.testcontainers.DockerClientFactory;
@@ -2016,15 +2017,35 @@ public class OpenViduTestE2e {
 
 	/**
 	 * Runs one step of a dispose, recording its failure instead of throwing it so
-	 * that the remaining steps still run
+	 * that the remaining steps still run. A browser that took too long to close
+	 * ({@link #isDriverShutdownTimeout}) is only logged
 	 */
 	protected static void runCleanupStep(List<RuntimeException> failures, String what, Runnable step) {
 		try {
 			step.run();
 		} catch (RuntimeException e) {
+			if (isDriverShutdownTimeout(e)) {
+				log.warn("Disposing {}: the browser's driver did not exit within 3 s and its Selenium node killed it ({})",
+						what, e.getMessage().lines().findFirst().orElse(""));
+				return;
+			}
 			log.error("Error disposing {}: {}", what, e.getMessage());
 			failures.add(e);
 		}
+	}
+
+	/**
+	 * The quit of a remote browser that its Selenium node reports as "Timed out
+	 * waiting for driver server to shutdown". The node closes the session, gives
+	 * the driver (chromedriver) 3 s to exit and then kills it before reporting this
+	 * (DriverService.stop()), so neither the session nor the driver outlive it, and
+	 * the dispose stops the browser's container anyway. It only says that the
+	 * browser was slow to close, which Chrome is when the disk of the machine is
+	 * busy: a test that passed must not fail for it
+	 */
+	private static boolean isDriverShutdownTimeout(RuntimeException e) {
+		return e instanceof WebDriverException && e.getMessage() != null
+				&& e.getMessage().contains("Timed out waiting for driver server to shutdown");
 	}
 
 	/**
