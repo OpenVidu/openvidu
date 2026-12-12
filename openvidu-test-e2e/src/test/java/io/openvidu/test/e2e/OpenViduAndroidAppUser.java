@@ -85,6 +85,11 @@ public class OpenViduAndroidAppUser {
 
 	private static final long POLL_INTERVAL_MILLIS = 500;
 
+	/** How long {@link #setSwitch} waits for a switch to show the state it was clicked into */
+	private static final long SWITCH_WAIT_MILLIS = 3000;
+
+	private static final long SWITCH_POLL_INTERVAL_MILLIS = 200;
+
 	/** How many times one wait starts again after a loss of the emulator's network */
 	private static final int MAX_WAIT_RESTARTS = 2;
 
@@ -158,11 +163,30 @@ public class OpenViduAndroidAppUser {
 	 */
 	public void setSwitch(String id, boolean on) {
 		WebElement view = this.view(id);
-		if (Boolean.parseBoolean(view.getAttribute("checked")) != on) {
-			view.click();
+		if (Boolean.parseBoolean(view.getAttribute("checked")) == on) {
+			return;
 		}
-		Assertions.assertEquals(String.valueOf(on), this.view(id).getAttribute("checked"),
-				"Could not turn " + (on ? "on" : "off") + " switch " + id + " of the Android app");
+		view.click();
+		// Flutter updates the semantics tree that UiAutomator2 reads on its next frame, so right after the click
+		// the switch may still show its old state. Wait for the new one, and never click again: a second click on
+		// a switch whose new state is only late to show would turn it back
+		final long start = System.currentTimeMillis();
+		String checked = this.view(id).getAttribute("checked");
+		while (!String.valueOf(on).equals(checked) && System.currentTimeMillis() - start < SWITCH_WAIT_MILLIS) {
+			try {
+				Thread.sleep(SWITCH_POLL_INTERVAL_MILLIS);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException(e);
+			}
+			checked = this.view(id).getAttribute("checked");
+			if (String.valueOf(on).equals(checked)) {
+				log.info("Switch {} of the {} app showed it is {} {} ms after the click", id, this.app, on ? "on" : "off",
+						System.currentTimeMillis() - start);
+			}
+		}
+		Assertions.assertEquals(String.valueOf(on), checked, "Could not turn " + (on ? "on" : "off") + " switch " + id
+				+ " of the Android app: " + SWITCH_WAIT_MILLIS + " ms after the click it still shows the old state");
 	}
 
 	/** Taps a button of the app: "connect", "disconnect" or "send_data" */
