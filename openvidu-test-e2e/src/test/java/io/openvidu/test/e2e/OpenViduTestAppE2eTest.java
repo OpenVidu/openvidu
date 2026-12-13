@@ -6891,6 +6891,24 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	@Test
+	@DisplayName("SVC VP9 (L2T1_KEY)")
+	void svcVP9L2T1_KEYTest() throws Exception {
+		svcTest("VP9", "L2T1_KEY", false);
+	}
+
+	@Test
+	@DisplayName("SVC VP9 (L3T1)")
+	void svcVP9L3T1Test() throws Exception {
+		svcTest("VP9", "L3T1", false);
+	}
+
+	@Test
+	@DisplayName("SVC VP9 (L3T2_KEY)")
+	void svcVP9L3T2_KEYTest() throws Exception {
+		svcTest("VP9", "L3T2_KEY", false);
+	}
+
+	@Test
 	@DisplayName("SVC AV1 (L1T1)")
 	void svcAV1L1T1Test() throws Exception {
 		svcTest("AV1", "L1T1", false);
@@ -6918,6 +6936,24 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	@DisplayName("SVC AV1 (L3T3_KEY)")
 	void svcAV1L3T3_KEYTest() throws Exception {
 		svcTest("AV1", "L3T3_KEY", false);
+	}
+
+	@Test
+	@DisplayName("SVC AV1 (L2T1_KEY)")
+	void svcAV1L2T1_KEYTest() throws Exception {
+		svcTest("AV1", "L2T1_KEY", false);
+	}
+
+	@Test
+	@DisplayName("SVC AV1 (L3T1)")
+	void svcAV1L3T1Test() throws Exception {
+		svcTest("AV1", "L3T1", false);
+	}
+
+	@Test
+	@DisplayName("SVC AV1 (L3T2_KEY)")
+	void svcAV1L3T2_KEYTest() throws Exception {
+		svcTest("AV1", "L3T2_KEY", false);
 	}
 
 	@Test
