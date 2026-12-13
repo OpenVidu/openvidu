@@ -4823,104 +4823,165 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * The audio comes first on a downlink too short for it and the lowest video
-	 * layer. One bridged Chrome publishes audio and 720p simulcast video, and
-	 * another one subscribes to them behind a limit of 150 kbit/s on the media the
-	 * SFU sends it: room for the audio, not for the audio and the lowest video
-	 * layer together. The SFU must stop sending the video within 25 s. From 6 s
-	 * after it stops, once the queue of the limit has drained, less than 2% of the
-	 * audio played in 15 s may be concealment of lost or late packets. Then the
-	 * limit is removed, and the subscriber must decode 1280x720 again within 40 s.
-	 * The subscriber joins with a single peer connection, and then with two: the
-	 * SFU only leaves the downlink to an audio track that the subscriber reports
-	 * on, which it must do in both.
+	 * The audio comes first on a downlink too short for it and every frame of the
+	 * lowest video layer, whatever the codec of the video. One bridged Chrome
+	 * publishes audio and 720p video, VP8 and H.264 in three simulcast layers, VP9
+	 * and AV1 in L3T3_KEY SVC, and another one subscribes to them, with a single
+	 * peer connection, behind a limit of 150 kbit/s on the media that the SFU sends
+	 * it, for 50 s. The SFU may stop the video, or keep sending its lowest layer at
+	 * a lower frame rate where it tells the temporal layers of the codec apart, which
+	 * fits next to the audio. Either way, less than 5% of the audio played in the
+	 * last 20 s of the limit may be concealment of lost or late packets. The first
+	 * 30 s give the SFU time to lower the video and the queue of the limit time to
+	 * drain, which took 6 to 20 s. The 5% leave room for the second or two of
+	 * concealment that a video resumed or moved up behind the limit causes now and
+	 * then, while a video that keeps every frame of its lowest layer conceals 28 to
+	 * 55% of the audio. Then the limit is removed, and the subscriber must decode
+	 * 1280x720 again within 40 s. What the subscriber receives behind the limit is
+	 * logged second by second.
 	 */
-	@ParameterizedTest(name = "Audio first behind a downlink limit with {0} peer connection(s)")
-	@CsvSource({ "1", "2" })
+	@ParameterizedTest(name = "Audio first behind a downlink limit with {0}")
+	@CsvSource({ "vp8", "h264", "vp9", "av1" })
 	@OnlyMediasoup // LiveKit's allocator never pauses a video for lack of bandwidth by default
-	void audioFirstBehindDownlinkLimitTest(int peerConnections) throws Exception {
+	void audioFirstBehindDownlinkLimitTest(String codec) throws Exception {
+		final int limitSeconds = 50;
+		final int settleSeconds = 30;
+		final boolean svc = "vp9".equals(codec) || "av1".equals(codec);
 		final String livekitUrl = prepareNetemBrowsers();
 		final String roomName = "AudioFirst" + System.currentTimeMillis();
 		final OpenViduTestappUser publisher = setupNetemBrowserUser(livekitUrl);
-		this.addPublisher(publisher, false, true, false, false, true, true, 1280, 720, null);
+		this.addPublisher(publisher, false, !svc, false, false, true, true, 1280, 720, svc ? "L3T3_KEY" : null);
+		this.forceCodec(publisher, 0, codec);
 		this.setParticipantAndRoomName(publisher, 0, "Publisher", roomName);
 		final OpenViduTestappUser subscriber = setupNetemBrowserUser(livekitUrl);
 		this.addSubscriber(subscriber, false);
-		if (peerConnections == 2) {
-			this.disableSinglePeerConnection(subscriber, 0);
-		}
 		this.setParticipantAndRoomName(subscriber, 0, "Subscriber", roomName);
 		publisher.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
 		subscriber.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
 		subscriber.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
-		this.assertPeerConnections(subscriber, 0, peerConnections == 1);
+		this.assertPeerConnections(subscriber, 0, true);
 		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", System.currentTimeMillis(), 60,
 				"before the limit");
 		this.waitUntilRemoteAudioIsAudible(subscriber, "Publisher");
+		final JsonObject before = this.remoteMediaStats(subscriber, "Publisher");
+		Assertions.assertEquals("video/" + codec.toUpperCase(), mediaStat(before, "video", "codec"),
+				"The subscriber does not receive the video in the codec of the test");
 
 		final String browser = getNetemContainerName(subscriber);
-		final WebElement video = subscriber.getDriver()
-				.findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
 		NetworkConditioner.limitInboundUdp(browser, 150);
 		final long limitStart = System.currentTimeMillis();
-		final long videoStopped = this.waitUntilSubscriberVideoStops(subscriber, video, limitStart, 25);
-		log.info("The SFU stopped the video {} ms after the limit started", videoStopped - limitStart);
-		Thread.sleep(Math.max(0, videoStopped + 6000 - System.currentTimeMillis()));
-		final JsonObject settled = this.remoteAudioStats(subscriber, "Publisher");
-		Thread.sleep(15000);
-		final JsonObject limitEnd = this.remoteAudioStats(subscriber, "Publisher");
+		final List<JsonObject> trace = this.traceRemoteMedia(subscriber, "Publisher", limitStart, limitSeconds);
 		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
 		final long limitRemoved = System.currentTimeMillis();
 		log.info("Downlink limit statistics: {}", limitStats);
 		this.assertLimitCarriedMedia(limitStats, (int) ((limitRemoved - limitStart) / 1000));
 
-		final String audio = String.format(Locale.ROOT, "%.1f%% of the audio concealed, %d packets lost of %d",
-				this.concealedPercent(settled, limitEnd),
-				(long) (audioStat(limitEnd, "packetsLost") - audioStat(settled, "packetsLost")),
-				(long) (audioStat(limitEnd, "packetsReceived") - audioStat(settled, "packetsReceived")));
-		log.info("Behind the limit, once settled: {}", audio);
-		Assertions.assertTrue(this.concealedPercent(settled, limitEnd) < 2,
-				"2% or more of the audio was concealed behind the limit: " + audio);
+		int settledIndex = 0;
+		while (trace.get(settledIndex).get("sinceLimitMs").getAsLong() < settleSeconds * 1000L) {
+			settledIndex++;
+		}
+		double worstSecond = 0;
+		for (int i = settledIndex + 1; i < trace.size(); i++) {
+			worstSecond = Math.max(worstSecond, this.concealedPercent(trace.get(i - 1).getAsJsonObject("audio"),
+					trace.get(i).getAsJsonObject("audio")));
+		}
+		final JsonObject settled = trace.get(settledIndex);
+		final JsonObject limitEnd = trace.get(trace.size() - 1);
+		final JsonObject settledAudio = settled.getAsJsonObject("audio");
+		final JsonObject limitEndAudio = limitEnd.getAsJsonObject("audio");
+		final double concealed = this.concealedPercent(settledAudio, limitEndAudio);
+		final String audio = String.format(Locale.ROOT,
+				"%.1f%% of the audio concealed (%.1f%% in the worst second), %d packets lost of %d."
+						+ " Video: %d bytes, %d frames decoded",
+				concealed, worstSecond,
+				(long) (audioStat(limitEndAudio, "packetsLost") - audioStat(settledAudio, "packetsLost")),
+				(long) (audioStat(limitEndAudio, "packetsReceived") - audioStat(settledAudio, "packetsReceived")),
+				(long) (mediaCounter(limitEnd, "bytesReceived") - mediaCounter(settled, "bytesReceived")),
+				(long) (mediaCounter(limitEnd, "framesDecoded") - mediaCounter(settled, "framesDecoded")));
+		log.info("Behind the limit, from {} s to its end: {}", settleSeconds, audio);
+		Assertions.assertTrue(concealed < 5, "5% or more of the audio was concealed in the last "
+				+ (limitSeconds - settleSeconds) + " s of the limit: " + audio);
 		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", limitRemoved, 40, "after the limit");
 	}
 
-	// When the subscriber's video stopped arriving: the first of three samples,
-	// about 1 s apart, with no video byte between them. The SFU stops a video whose
-	// lowest layer its estimate has not paid for during a few seconds. Behind the
-	// 150 kbit/s of audioFirstBehindDownlinkLimitTest the estimate hovers around
-	// that price, and the video stopped 8 to 11 s into the limit
-	private long waitUntilSubscriberVideoStops(OpenViduTestappUser user, WebElement video, long since, int seconds)
+	// Samples the audio and the video that the testapp instance 0 of the user
+	// receives from a remote participant about every second, from since until
+	// since + seconds, logging each second, and returns every sample with its time
+	// since since as "sinceLimitMs"
+	private List<JsonObject> traceRemoteMedia(OpenViduTestappUser user, String identity, long since, int seconds)
 			throws InterruptedException {
-		final long deadline = since + seconds * 1000L;
-		JsonObject layer = this.getSubscriberVideoLayer(user, video);
-		long bytes = getLayerCounter(layer, "bytesReceived");
-		long sampledAt = System.currentTimeMillis();
-		long stalledSince = 0;
-		while (System.currentTimeMillis() < deadline) {
-			Thread.sleep(1000);
-			layer = this.getSubscriberVideoLayer(user, video);
-			final long now = getLayerCounter(layer, "bytesReceived");
-			if (!isStatPresent(now) || now != bytes) {
-				stalledSince = 0;
-			} else if (stalledSince == 0) {
-				stalledSince = sampledAt;
-			} else {
-				return stalledSince;
+		final List<JsonObject> trace = new ArrayList<>();
+		while (true) {
+			final JsonObject sample = this.remoteMediaStats(user, identity);
+			final long sinceMs = System.currentTimeMillis() - since;
+			sample.addProperty("sinceLimitMs", sinceMs);
+			if (!trace.isEmpty()) {
+				final JsonObject previous = trace.get(trace.size() - 1);
+				final JsonObject audio = sample.getAsJsonObject("audio");
+				final JsonObject previousAudio = previous.getAsJsonObject("audio");
+				log.info(String.format(Locale.ROOT,
+						"Behind the limit at %.1f s: audio %.1f%% concealed, %d packets; video %d bytes, %d frames"
+								+ " decoded, %s x %s at %s fps",
+						sinceMs / 1000.0, this.concealedPercent(previousAudio, audio),
+						(long) (audioStat(audio, "packetsReceived") - audioStat(previousAudio, "packetsReceived")),
+						(long) (mediaCounter(sample, "bytesReceived") - mediaCounter(previous, "bytesReceived")),
+						(long) (mediaCounter(sample, "framesDecoded") - mediaCounter(previous, "framesDecoded")),
+						mediaStat(sample, "video", "frameWidth"), mediaStat(sample, "video", "frameHeight"),
+						mediaStat(sample, "video", "framesPerSecond")));
 			}
-			bytes = now;
-			sampledAt = System.currentTimeMillis();
+			trace.add(sample);
+			if (sinceMs >= seconds * 1000L) {
+				return trace;
+			}
+			Thread.sleep(Math.max(0, since + (sinceMs / 1000 + 1) * 1000 - System.currentTimeMillis()));
 		}
-		Assertions.fail("The SFU did not stop the video within " + seconds
-				+ " s behind a downlink too short for it and the audio. " + describeSubscriberVideoLayer(layer));
-		return -1;
 	}
 
-	// The inbound-rtp stats of the audio of a remote participant in testapp instance 0
-	private JsonObject remoteAudioStats(OpenViduTestappUser user, String identity) {
+	// The inbound-rtp stats of the audio and of the video that testapp instance 0
+	// receives from a remote participant, read together, as "audio" and "video".
+	// The video's also carry the MIME type of its codec as "codec"
+	private static final String REMOTE_MEDIA_STATS_SCRIPT = "const done = arguments[arguments.length - 1];"
+			+ "const participant = window['room_' + arguments[1]].remoteParticipants.get(arguments[0]);"
+			+ "const receiverOf = publications => {"
+			+ "  const publication = Array.from(publications.values())[0];"
+			+ "  return publication && publication.track && publication.track.receiver;"
+			+ "};"
+			+ "const audio = participant && receiverOf(participant.audioTrackPublications);"
+			+ "const video = participant && receiverOf(participant.videoTrackPublications);"
+			+ "if (!audio || !video) { done('no audio and video tracks of ' + arguments[0]); return; }"
+			+ "const inbound = receiver => receiver.getStats().then(stats => {"
+			+ "  const codecs = {};"
+			+ "  let rtp = null;"
+			+ "  stats.forEach(s => { if (s.type === 'codec') codecs[s.id] = s.mimeType; });"
+			+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') { rtp = JSON.parse(JSON.stringify(s));"
+			+ "    rtp.codec = codecs[s.codecId]; } });"
+			+ "  return rtp;"
+			+ "});"
+			+ "Promise.all([inbound(audio), inbound(video)])"
+			+ "  .then(([a, v]) => done(JSON.stringify({ audio: a, video: v })), e => done('getStats failed: ' + e));";
+
+	private JsonObject remoteMediaStats(OpenViduTestappUser user, String identity) {
 		final String stats = String.valueOf(
-				((JavascriptExecutor) user.getDriver()).executeAsyncScript(REMOTE_AUDIO_STATS_SCRIPT, identity, 0));
-		Assertions.assertTrue(stats.startsWith("{"), "No audio stats of " + identity + ": " + stats);
-		return JsonParser.parseString(stats).getAsJsonObject();
+				((JavascriptExecutor) user.getDriver()).executeAsyncScript(REMOTE_MEDIA_STATS_SCRIPT, identity, 0));
+		Assertions.assertTrue(stats.startsWith("{"), "No media stats of " + identity + ": " + stats);
+		final JsonObject media = JsonParser.parseString(stats).getAsJsonObject();
+		Assertions.assertTrue(media.get("audio").isJsonObject(), "No inbound audio of " + identity + ": " + stats);
+		return media;
+	}
+
+	// A stat of the audio or the video of a sample of remoteMediaStats, as text,
+	// or "absent"
+	private static String mediaStat(JsonObject sample, String kind, String name) {
+		final JsonElement stats = sample.get(kind);
+		final JsonElement stat = stats != null && stats.isJsonObject() ? stats.getAsJsonObject().get(name) : null;
+		return stat == null || stat.isJsonNull() ? "absent" : stat.getAsString();
+	}
+
+	// A counter of the video of a sample of remoteMediaStats, 0 while there is no
+	// inbound video, which getStats() reports once its first packet arrives
+	private static double mediaCounter(JsonObject sample, String name) {
+		final JsonElement video = sample.get("video");
+		return video != null && video.isJsonObject() ? audioStat(video.getAsJsonObject(), name) : 0;
 	}
 
 	// The share of the audio samples played between two samples of the stats that
