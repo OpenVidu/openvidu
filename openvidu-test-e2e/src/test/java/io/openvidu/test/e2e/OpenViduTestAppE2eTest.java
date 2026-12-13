@@ -94,6 +94,7 @@ import livekit.LivekitModels.ConnectionQuality;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.SimulcastCodecInfo;
 import livekit.LivekitModels.TrackInfo;
+import livekit.LivekitModels.VideoLayer;
 import okhttp3.Request;
 import okhttp3.Response;
 
@@ -3953,9 +3954,13 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * A screen share in AV1: livekit-client sends its backup codec as a single
-	 * layer, which the Firefox subscriber receives, as do the Chrome ones after
-	 * the regression
+	 * A screen share in AV1 with livekit-client's defaults: two simulcast streams
+	 * of L1T3 AV1, a LOW and a MEDIUM layer, and its backup codec as a single
+	 * layer, which the Firefox subscriber receives, as do the Chrome ones after the
+	 * regression. Before openvidu-livekit's fix, the VP8 backup had the two layers
+	 * of the track with no spatial layers until it was published, so the HIGH
+	 * quality of the Firefox subscriber came out as no quality at all, the
+	 * publisher was never asked for the backup and Firefox got no video
 	 */
 	@Test
 	@DisplayName("Backup codec screen share")
@@ -3964,12 +3969,9 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Future<OpenViduTestappUser> firefoxSetup = setupBrowserInBackground("firefox");
 		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
 		this.addBackupCodecPublisher(chromeUser, null, null, null);
-		// No camera: the screen is the only video track. And no simulcast: mediasoup
-		// refuses AV1 simulcast (one encoding per layer), which livekit-client would
-		// use for the screen
+		// No camera: the screen is the only video track
 		this.waitAndClick(chromeUser, "#room-options-btn-0");
 		chromeUser.getDriver().findElement(By.id("video-capture-false")).click();
-		chromeUser.getDriver().findElement(By.id("trackPublish-simulcast")).click();
 		this.waitAndClick(chromeUser, "#close-dialog-btn");
 		Thread.sleep(300);
 		this.addSubscriber(chromeUser, false);
@@ -3979,6 +3981,10 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		chromeUser.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 1);
 		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
 		this.assertBackupCodecTrackCodecs("vp8");
+		final SimulcastCodecInfo av1 = this.getPublishedVideoTrackInfo("TestRoom", "CHROME_PUBLISHER").getCodecs(0);
+		Assertions.assertEquals(VideoLayer.Mode.ONE_SPATIAL_LAYER_PER_STREAM, av1.getVideoLayerMode(),
+				"The AV1 screen share goes out as simulcast, one stream per layer");
+		Assertions.assertEquals(2, av1.getLayersCount(), "Layers of the AV1 screen share");
 		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/AV1");
 
 		OpenViduTestappUser firefoxUser = firefoxSetup.get();
@@ -4238,20 +4244,51 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * A Chrome publisher sends codec ("av1" or "vp9") with a VP8 backup and the
-	 * given policy; a Chrome subscriber receives codec. Then a Chrome subscriber
-	 * whose testapp renames codec in every offer it receives (or leaves it out of
-	 * the offers it makes, with a single peer connection) subscribes: it must
-	 * receive VP8, and the first subscriber end up with chromeCodecAfter
+	 * Same as {@link #backupCodecVP9SubscriberWithoutVP9Test()} with the VP9
+	 * camera in two spatial layers (L2T3_KEY), which livekit-client describes as a
+	 * MEDIUM and a LOW layer. The VP8 backup gets those two layers, and LiveKit
+	 * gives them their spatial layers only once the backup is published: before
+	 * openvidu-livekit's fix, the HIGH quality of the subscriber without VP9 came
+	 * out as no quality at all, the publisher was never asked for the backup and
+	 * that subscriber got no video
+	 */
+	@Test
+	@DisplayName("Backup codec VP9 two spatial layers subscriber without VP9")
+	void backupCodecVP9TwoSpatialLayersSubscriberWithoutVP9Test() throws Exception {
+		log.info("Backup codec VP9 two spatial layers subscriber without VP9");
+		backupCodecSubscriberWithoutCodecTest("SIMULCAST", "vp9", "L2T3_KEY", "video/VP9");
+	}
+
+	/**
+	 * A Chrome publisher sends codec ("av1" or "vp9") in L3T3_KEY with a VP8
+	 * backup and the given policy; a Chrome subscriber receives codec. Then a
+	 * Chrome subscriber whose testapp renames codec in every offer it receives (or
+	 * leaves it out of the offers it makes, with a single peer connection)
+	 * subscribes: it must receive VP8, and the first subscriber end up with
+	 * chromeCodecAfter
 	 */
 	private void backupCodecSubscriberWithoutCodecTest(String policy, String codec, String chromeCodecAfter)
 			throws Exception {
+		this.backupCodecSubscriberWithoutCodecTest(policy, codec, "L3T3_KEY", chromeCodecAfter);
+	}
+
+	/**
+	 * Same as
+	 * {@link #backupCodecSubscriberWithoutCodecTest(String, String, String)} with
+	 * codec in the given SVC scalability mode: the track must have one layer per
+	 * spatial layer of that mode
+	 */
+	private void backupCodecSubscriberWithoutCodecTest(String policy, String codec, String scalabilityMode,
+			String chromeCodecAfter) throws Exception {
 		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
-		this.addBackupCodecPublisher(chromeUser, policy, null, null, codec);
+		this.addBackupCodecPublisher(chromeUser, policy, null, null, codec, scalabilityMode);
 		this.addSubscriber(chromeUser, false);
 		chromeUser.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
 		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
 		this.assertBackupCodecTrackCodecs(codec, "vp8");
+		Assertions.assertEquals(Character.getNumericValue(scalabilityMode.charAt(1)),
+				this.getPublishedVideoTrackInfo("TestRoom", "CHROME_PUBLISHER").getCodecs(0).getLayersCount(),
+				"Layers of the " + codec + " track published in " + scalabilityMode);
 		this.waitUntilSubscriberDecodes(chromeUser, 1, mimeOf(codec));
 
 		this.addSubscriber(chromeUser, false);
@@ -4362,9 +4399,19 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	 */
 	private int addBackupCodecPublisher(OpenViduTestappUser user, String policy, String backupCodec, int[] size,
 			String codec) throws Exception {
+		return this.addBackupCodecPublisher(user, policy, backupCodec, size, codec, "L3T3_KEY");
+	}
+
+	/**
+	 * Same as
+	 * {@link #addBackupCodecPublisher(OpenViduTestappUser, String, String, int[], String)},
+	 * publishing the camera in the given SVC scalability mode
+	 */
+	private int addBackupCodecPublisher(OpenViduTestappUser user, String policy, String backupCodec, int[] size,
+			String codec, String scalabilityMode) throws Exception {
 		final int instance = user.getDriver().findElements(By.cssSelector("app-openvidu-instance")).size();
 		this.addPublisher(user, false, true, true, false, false, true, size != null ? size[0] : null,
-				size != null ? size[1] : null, "L3T3_KEY");
+				size != null ? size[1] : null, scalabilityMode);
 		WebElement participantNameInput = user.getDriver().findElement(By.id("participant-name-input-" + instance));
 		participantNameInput.clear();
 		participantNameInput.sendKeys("CHROME_PUBLISHER");
