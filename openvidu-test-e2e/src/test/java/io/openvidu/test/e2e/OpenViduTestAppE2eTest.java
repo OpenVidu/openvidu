@@ -5579,6 +5579,139 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
+	 * A new video reaches its subscriber at its full frame rate from its first
+	 * frame, whatever its codec: VP8 and H.264 in three simulcast layers, VP9 and
+	 * AV1 in L3T3_KEY SVC. The camera captures 4 fps, as LiveKit's slower screen
+	 * share presets do (3 and 5 fps). The subscriber receives it until its
+	 * bandwidth estimate settles, then the publisher unpublishes it and publishes
+	 * a new one, and the subscriber may miss at most one of the frames that the
+	 * camera captures in the 2 s after the first one it decodes. A video that
+	 * starts on its lowest temporal layer gets one frame in four until the SFU
+	 * moves it up, which at 4 fps cannot happen before the upper layers have sent
+	 * their first frames: it misses 3 of those 8 frames at least.
+	 */
+	@ParameterizedTest(name = "New video at its full frame rate with {0}")
+	@CsvSource({ "vp8", "h264", "vp9", "av1" })
+	void newVideoAtFullFrameRateTest(String codec) throws Exception {
+		final boolean svc = "vp9".equals(codec) || "av1".equals(codec);
+		final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		this.addPublisher(user, false, !svc, false, false, false, true, 640, 480, svc ? "L3T3_KEY" : null);
+		this.forceCodec(user, 0, codec);
+		this.waitAndClick(user, "#room-options-btn-0");
+		final WebElement frameRate = user.getDriver().findElement(By.id("resolution-video-capture-options-frameRate"));
+		frameRate.clear();
+		frameRate.sendKeys("4");
+		this.waitAndClick(user, "#close-dialog-btn");
+		Thread.sleep(300);
+		this.addSubscriber(user, false);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
+		this.waitUntilSubscriberFrameWidthIs(user,
+				user.getDriver().findElement(By.cssSelector("#openvidu-instance-1 video.remote")),
+				CAMERA_TOP_LAYER_WIDTH);
+		Thread.sleep(5000);
+
+		this.unpublishCamera(user, 0, 1);
+		user.getEventManager().waitUntilEventReaches(1, "trackUnsubscribed", "ParticipantEvent", 1);
+		this.publishCamera(user, 0, 2);
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertNewVideoAtFullFrameRate(user, codec);
+		gracefullyLeaveParticipants(user, 2);
+	}
+
+	/**
+	 * A screen share published with livekit-client's defaults reaches its
+	 * subscriber at its full frame rate, whatever its codec. It goes out as two
+	 * simulcast streams, in L1T3 for VP9 and AV1. The screen is captured at
+	 * 1280x720 and 4 fps, under the 5 fps that livekit-client gives that size, and
+	 * the subscriber may miss at most one of the frames captured in the 2 s after
+	 * the first one it decodes. A stream forwarded only on its lowest temporal
+	 * layer gives it one frame in four with L1T3.
+	 */
+	@ParameterizedTest(name = "Screen share at its full frame rate with {0}")
+	@CsvSource({ "vp8", "h264", "vp9", "av1" })
+	void screenShareAtFullFrameRateTest(String codec) throws Exception {
+		final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		this.addPublisher(user, false, true, false, false, false, false, null, null, null);
+		this.forceCodec(user, 0, codec);
+		this.waitAndClick(user, "#room-options-btn-0");
+		final String screenOptions = "//a[contains(@href,'ScreenShareCaptureOptions')]/ancestor::div[1]";
+		final String custom = "mat-radio-group/mat-radio-button[contains(., 'Custom')]";
+		for (String radio : new String[] { "/", "//label[text()='Resolution']/following-sibling::" }) {
+			user.getWaiter().until(ExpectedConditions.elementToBeClickable(By.xpath(screenOptions + radio + custom)))
+					.click();
+		}
+		for (String[] field : new String[][] { { "width", "1280" }, { "height", "720" }, { "frameRate", "4" } }) {
+			final WebElement input = user.getDriver().findElement(By.id("resolution-screen-capture-options-" + field[0]));
+			input.clear();
+			input.sendKeys(field[1]);
+		}
+		this.waitAndClick(user, "#close-dialog-btn");
+		Thread.sleep(300);
+		this.addSubscriber(user, false);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
+		this.assertNewVideoAtFullFrameRate(user, codec);
+		gracefullyLeaveParticipants(user, 2);
+	}
+
+	// Testapp instance 1 decodes, in the given codec, every frame but one of those
+	// that instance 0 captures in the 2 s after the first frame of its video that
+	// instance 1 decodes
+	private void assertNewVideoAtFullFrameRate(OpenViduTestappUser user, String codec) throws Exception {
+		final long subscribed = System.currentTimeMillis();
+		JsonObject first = this.newVideoFrames(user);
+		while (first.get("decoded").getAsLong() == 0) {
+			Assertions.assertTrue(System.currentTimeMillis() - subscribed < 10000,
+					"The subscriber decoded no frame of the new video in 10 s: " + first);
+			Thread.sleep(50);
+			first = this.newVideoFrames(user);
+		}
+		Thread.sleep(2000);
+		final JsonObject last = this.newVideoFrames(user);
+		final long captured = last.get("captured").getAsLong() - first.get("captured").getAsLong();
+		final long decoded = last.get("decoded").getAsLong() - first.get("decoded").getAsLong();
+		final String frames = decoded + " of the " + captured + " frames captured in the 2 s after the first one"
+				+ " the subscriber decoded, the last at " + last.get("width") + " px wide";
+		log.info("New video: {}", frames);
+		Assertions.assertEquals("video/" + codec.toUpperCase(), last.get("codec").getAsString(),
+				"The subscriber does not receive the new video in the codec of the test");
+		Assertions.assertTrue(decoded >= captured - 1, "The subscriber decoded only " + frames);
+	}
+
+	// The frames that the video of testapp instance 0 has captured and the ones of
+	// it that instance 1 has decoded, with the width and the codec of what
+	// instance 1 decodes. Not the frames encoded, which count each spatial layer of
+	// an SVC video
+	private static final String NEW_VIDEO_FRAMES_SCRIPT = """
+			const done = arguments[arguments.length - 1];
+			const videoTrack = participant => Array.from(participant.videoTrackPublications.values())[0]?.track;
+			const publisher = window.room_0.localParticipant;
+			const remote = window.room_1.remoteParticipants.get(publisher.identity);
+			const sender = videoTrack(publisher)?.sender;
+			const receiver = remote && videoTrack(remote)?.receiver;
+			if (!sender || !receiver) { done('no video of ' + publisher.identity); return; }
+			Promise.all([sender.getStats(), receiver.getStats()]).then(([sent, received]) => {
+				const frames = { ms: Date.now(), captured: 0, decoded: 0 };
+				sent.forEach(s => { if (s.type === 'media-source') frames.captured = s.frames || 0; });
+				received.forEach(s => {
+					if (s.type !== 'inbound-rtp') return;
+					frames.decoded = s.framesDecoded || 0;
+					frames.width = s.frameWidth;
+					frames.codec = received.get(s.codecId)?.mimeType;
+				});
+				done(JSON.stringify(frames));
+			}, e => done('getStats failed: ' + e));
+			""";
+
+	private JsonObject newVideoFrames(OpenViduTestappUser user) {
+		final String frames = String
+				.valueOf(((JavascriptExecutor) user.getDriver()).executeAsyncScript(NEW_VIDEO_FRAMES_SCRIPT));
+		Assertions.assertTrue(frames.startsWith("{"), "No frames of the new video: " + frames);
+		return JsonParser.parseString(frames).getAsJsonObject();
+	}
+
+	/**
 	 * subscriberDisabledVideoKeepsSubscriberBweTest with a Firefox subscriber on a
 	 * single peer connection. There the client makes every offer, so the header
 	 * extensions of the audio it receives, transport-cc among them, are the ones
