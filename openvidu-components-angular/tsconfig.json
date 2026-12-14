@@ -7,8 +7,8 @@
 {
 	"files": [],
 	"compilerOptions": {
-		"baseUrl": "./",
-		"esModuleInterop": true
+		"esModuleInterop": true,
+		"strict": false
 	},
 	"references": [
 		{

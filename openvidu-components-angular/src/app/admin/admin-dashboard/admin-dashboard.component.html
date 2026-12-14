@@ -1,10 +1,13 @@
-<ov-admin-login *ngIf="!logged" [error]="error" (onLoginRequested)="login($event)"></ov-admin-login>
+@if (!logged) {
+	<ov-admin-login [error]="error" (onLoginRequested)="login($event)"></ov-admin-login>
+}
 
-<ov-admin-dashboard
-	*ngIf="logged"
-	[recordingsList]="recordings"
-	(onLogoutRequested)="onLogoutClicked()"
-	(onRefreshRecordingsRequested)="onRefreshRecordingsClicked()"
-	(onLoadMoreRecordingsRequested)="onLoadMoreRecordingsRequested()"
-	(onRecordingDeleteRequested)="onDeleteRecordingClicked($event)"
-></ov-admin-dashboard>
+@if (logged) {
+	<ov-admin-dashboard
+		[recordingsList]="recordings"
+		(onLogoutRequested)="onLogoutClicked()"
+		(onRefreshRecordingsRequested)="onRefreshRecordingsClicked()"
+		(onLoadMoreRecordingsRequested)="onLoadMoreRecordingsRequested()"
+		(onRecordingDeleteRequested)="onDeleteRecordingClicked($event)"
+	></ov-admin-dashboard>
+}

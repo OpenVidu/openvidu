@@ -1,4 +1,4 @@
-import { Component, effect, EventEmitter, Input, OnInit, Output, Signal, WritableSignal } from '@angular/core';
+import { Component, effect, EventEmitter, Input, OnInit, Output, Signal, WritableSignal, ChangeDetectionStrategy } from '@angular/core';
 import { CustomDevice } from '../../../models/device.model';
 import { ILogger } from '../../../models/logger.model';
 import { DeviceService } from '../../../services/device/device.service';
@@ -13,6 +13,7 @@ import { StorageService } from '../../../services/storage/storage.service';
 	selector: 'ov-audio-devices-select',
 	templateUrl: './audio-devices.component.html',
 	styleUrls: ['./audio-devices.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class AudioDevicesComponent implements OnInit {

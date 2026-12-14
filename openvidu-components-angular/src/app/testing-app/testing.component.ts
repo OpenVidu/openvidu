@@ -1,4 +1,4 @@
-import { AfterViewInit, Component } from '@angular/core';
+import { AfterViewInit, Component, ChangeDetectionStrategy } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { PanelService } from 'openvidu-components-angular';
 import { Subscription } from 'rxjs';
@@ -49,10 +49,11 @@ export enum AttributeDirective {
 }
 
 @Component({
-    selector: 'app-testing',
-    templateUrl: './testing.component.html',
-    styleUrls: ['./testing.component.scss'],
-    standalone: false
+	selector: 'app-testing',
+	templateUrl: './testing.component.html',
+	styleUrls: ['./testing.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
+	standalone: false
 })
 export class TestingComponent implements AfterViewInit {
 	roomName: string;

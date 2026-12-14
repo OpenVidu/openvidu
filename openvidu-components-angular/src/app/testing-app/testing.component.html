@@ -1,313 +1,318 @@
-<section style="padding: 20px" class="example-section" *ngIf="showDirectives">
-	<h2>Structural directives</h2>
-	<div *ngFor="let directive of templateDirectives; let i = index" class="directive-container">
-		<mat-checkbox
-			class="parent-directive"
-			[id]="directive.name + '-checkbox'"
-			[checked]="directive.complete"
-			(change)="updateSelection(directive.name, $event.checked)"
-		>
-			{{ directive.name }}
-		</mat-checkbox>
-
-		<span>
-			<ul>
-				<li *ngFor="let sub of directive.subDirectives">
-					<mat-checkbox [id]="sub.name + '-checkbox'" (change)="updateSelection(sub.name, $event.checked)">
-						{{ sub.name }}
-					</mat-checkbox>
+@if (showDirectives) {
+	<section style="padding: 20px" class="example-section">
+		<h2>Structural directives</h2>
+		@for (directive of templateDirectives; track directive; let i = $index) {
+			<div class="directive-container">
+				<mat-checkbox
+					class="parent-directive"
+					[id]="directive.name + '-checkbox'"
+					[checked]="directive.complete"
+					(change)="updateSelection(directive.name, $event.checked)"
+				>
+					{{ directive.name }}
+				</mat-checkbox>
+				<span>
 					<ul>
-						<li *ngFor="let subSub of sub.subDirectives">
-							<mat-checkbox [id]="subSub.name + '-checkbox'" (change)="updateSelection(subSub.name, $event.checked)">
-								{{ subSub.name }}
-							</mat-checkbox>
-							<ul>
-								<li *ngFor="let subSubSub of subSub.subDirectives">
-									<mat-checkbox
-										[id]="subSubSub.name + '-checkbox'"
-										(change)="updateSelection(subSubSub.name, $event.checked)"
-									>
-										{{ subSubSub.name }}
-									</mat-checkbox>
-								</li>
-							</ul>
-						</li>
+						@for (sub of directive.subDirectives; track sub) {
+							<li>
+								<mat-checkbox [id]="sub.name + '-checkbox'" (change)="updateSelection(sub.name, $event.checked)">
+									{{ sub.name }}
+								</mat-checkbox>
+								<ul>
+									@for (subSub of sub.subDirectives; track subSub) {
+										<li>
+											<mat-checkbox
+												[id]="subSub.name + '-checkbox'"
+												(change)="updateSelection(subSub.name, $event.checked)"
+											>
+												{{ subSub.name }}
+											</mat-checkbox>
+											<ul>
+												@for (subSubSub of subSub.subDirectives; track subSubSub) {
+													<li>
+														<mat-checkbox
+															[id]="subSubSub.name + '-checkbox'"
+															(change)="updateSelection(subSubSub.name, $event.checked)"
+														>
+															{{ subSubSub.name }}
+														</mat-checkbox>
+													</li>
+												}
+											</ul>
+										</li>
+									}
+								</ul>
+							</li>
+						}
 					</ul>
-				</li>
-			</ul>
-		</span>
-	</div>
-</section>
-<hr *ngIf="showDirectives" />
+				</span>
+			</div>
+		}
+	</section>
+}
+@if (showDirectives) {
+	<hr />
+}
 
-<section *ngIf="showDirectives">
-	<div>
-		<h2>Attribute directives</h2>
-	</div>
-	<div *ngFor="let directive of apiDirectives; let i = index" class="directive-container">
-		<h3 style="background-color: rgb(172, 201, 255); font-weight: bold">
-			{{ directive.component }}
-		</h3>
-		<span>
-			<ul>
-				<li *ngFor="let dir of directive.directives">
-					<mat-checkbox
-						[id]="dir.name + '-checkbox'"
-						(change)="updateApiDirective(dir.name, $event.checked)"
-						[checked]="dir.checked"
-					>
-						{{ dir.name }}
-					</mat-checkbox>
-				</li>
-			</ul>
-		</span>
-	</div>
-</section>
+@if (showDirectives) {
+	<section>
+		<div>
+			<h2>Attribute directives</h2>
+		</div>
+		@for (directive of apiDirectives; track directive; let i = $index) {
+			<div class="directive-container">
+				<h3 style="background-color: rgb(172, 201, 255); font-weight: bold">
+					{{ directive.component }}
+				</h3>
+				<span>
+					<ul>
+						@for (dir of directive.directives; track dir) {
+							<li>
+								<mat-checkbox
+									[id]="dir.name + '-checkbox'"
+									(change)="updateApiDirective(dir.name, $event.checked)"
+									[checked]="dir.checked"
+								>
+									{{ dir.name }}
+								</mat-checkbox>
+							</li>
+						}
+					</ul>
+				</span>
+			</div>
+		}
+	</section>
+}
 
-<div style="text-align: center" *ngIf="showDirectives">
-	<button mat-flat-button color="warn" (click)="apply()" id="apply-btn">Apply</button>
-</div>
+@if (showDirectives) {
+	<div style="text-align: center">
+		<button mat-flat-button color="warn" (click)="apply()" id="apply-btn">Apply</button>
+	</div>
+}
 
 <div id="events"></div>
 
-<ov-videoconference *ngIf="!showDirectives" [token]="token" [prejoin]="false" [participantName]="'Testing'" (onParticipantLeft)="onParticipantLeft($event)">
-	<!-- TOOLBAR -->
-	<ng-template [ngIf]="ovToolbarSelected">
-		<ov-toolbar
-			*ovToolbar
-			id="custom-toolbar"
-			[screenshareButton]="screenshareBtn"
-			[fullscreenButton]="fullscreenBtn"
-			[backgroundEffectsButton]="backgroundEffectsBtn"
-			[settingsButton]="settingsBtn"
-			[leaveButton]="leaveBtn"
-			[participantsPanelButton]="participantsPanelBtn"
-			[activitiesPanelButton]="activitiesPanelBtn"
-			[chatPanelButton]="chatPanelBtn"
-			[displayRoomName]="displaySessionId"
-			[displayLogo]="displayLogo"
-			[broadcastingButton]="broadcastingBtn"
-			(onAudioEnabledChanged)="appendElement('onAudioEnabledChanged')"
-			(onVideoEnabledChanged)="appendElement('onVideoEnabledChanged')"
-			(onBroadcastingStopRequested)="appendElement('onBroadcastingStopRequested')"
-			(onFullscreenEnabledChanged)="appendElement('onFullscreenEnabledChanged')"
-			(onRecordingStartRequested)="appendElement('onRecordingStartRequested')"
-			(onRecordingStopRequested)="appendElement('onRecordingStopRequested')"
-			(onParticipantLeft)="appendElement('onParticipantLeft')"
-			(onScreenShareEnabledChanged)="appendElement('onScreenShareEnabledChanged')"
-		>
-			<ng-template [ngIf]="ovToolbarAdditionalButtonsSelected">
-				<div *ovToolbarAdditionalButtons id="custom-toolbar-additional-buttons">
-					<button mat-icon-button id="toolbar-additional-btn">
-						<mat-icon>fullscreen_exit</mat-icon>
-					</button>
-					<button mat-icon-button id="toolbar-additional-btn">
-						<mat-icon>fullscreen_exit</mat-icon>
-					</button>
-				</div>
-			</ng-template>
-
-			<ng-template [ngIf]="ovToolbarAdditionalPanelButtonsSelected">
-				<div *ovToolbarAdditionalPanelButtons id="custom-toolbar-additional-panel-buttons">
-					<button mat-icon-button id="toolbar-additional-panel-btn">
-						<mat-icon>star</mat-icon>
-					</button>
-				</div>
-			</ng-template>
-		</ov-toolbar>
-	</ng-template>
-
-	<ng-template [ngIf]="ovToolbarAdditionalButtonsSelected && !ovToolbarSelected">
-		<div *ovToolbarAdditionalButtons id="custom-toolbar-additional-buttons">
-			<button mat-icon-button id="toolbar-additional-btn">
-				<mat-icon>fullscreen_exit</mat-icon>
-			</button>
-			<button mat-icon-button id="toolbar-additional-btn">
-				<mat-icon>fullscreen_exit</mat-icon>
-			</button>
-			<button mat-icon-button id="toolbar-additional-btn">
-				<mat-icon>star</mat-icon>
-			</button>
-		</div>
-	</ng-template>
-
-	<ng-template [ngIf]="(ovToolbarAdditionalPanelButtonsSelected && !ovToolbarSelected) || ovAdditionalPanelsSelected">
-		<div *ovToolbarAdditionalPanelButtons id="custom-toolbar-additional-panel-buttons">
-			<button mat-icon-button id="toolbar-additional-panel-btn" (click)="toggleMyPanel('my-panel')">
-				<mat-icon>fullscreen_exit</mat-icon>
-			</button>
-		</div>
-	</ng-template>
-
-	<!-- END TOOLBAR -->
-
-	<!-- PANELS -->
-	<ng-template [ngIf]="ovPanelSelected">
-		<ov-panel
-			*ovPanel
-			id="custom-panels"
-			(onActivitiesPanelStatusChanged)="appendElement('onActivitiesPanelStatusChanged')"
-			(onChatPanelStatusChanged)="appendElement('onChatPanelStatusChanged')"
-			(onParticipantsPanelStatusChanged)="appendElement('onParticipantsPanelStatusChanged')"
-			(onSettingsPanelStatusChanged)="appendElement('onSettingsPanelStatusChanged')"
-		>
-			<ng-template [ngIf]="ovAdditionalPanelsSelected">
-				<div *ovAdditionalPanels id="custom-additional-panel">
-					<h1 id="additional-panel-title">NEW PANEL</h1>
-				</div>
-			</ng-template>
-
-			<ng-template [ngIf]="ovActivitiesPanelSelected">
-				<div *ovActivitiesPanel id="custom-activities-panel">
-					<h1 id="activities-panel-title">CUSTOM ACTIVITIES PANEL</h1>
-				</div>
-			</ng-template>
-
-			<ng-template [ngIf]="ovChatPanelSelected">
-				<ov-chat-panel *ovChatPanel id="custom-chat-panel"></ov-chat-panel>
-			</ng-template>
-
-			<ng-template [ngIf]="ovParticipantsPanelSelected">
-				<ov-participants-panel *ovParticipantsPanel id="custom-participants-panel">
-					<ng-template [ngIf]="ovParticipantPanelItemSelected">
-						<div *ovParticipantPanelItem="let participant" id="custom-participants-panel-item">
-							<ov-participant-panel-item [participant]="participant">
-								<ng-template [ngIf]="ovParticipantPanelItemElementsSelected">
-									<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
-										<button mat-icon-button id="hand-notification">
-											<mat-icon>front_hand</mat-icon>
-										</button>
-										<span> OK</span>
-									</div>
-								</ng-template>
-							</ov-participant-panel-item>
-						</div>
-					</ng-template>
-
-					<ng-template [ngIf]="!ovParticipantPanelItemSelected && ovParticipantPanelItemElementsSelected">
-						<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
-							<button mat-icon-button id="hand-notification">
-								<mat-icon>front_hand</mat-icon>
-							</button>
-							<span> OK</span>
-						</div>
-					</ng-template>
-				</ov-participants-panel>
-			</ng-template>
-		</ov-panel>
-	</ng-template>
-
-	<ng-template [ngIf]="!ovPanelSelected && ovAdditionalPanelsSelected">
-		<div *ovAdditionalPanels id="custom-additional-panel">
-			<h1 id="additional-panel-title">NEW PANEL</h1>
-		</div>
-	</ng-template>
-
-	<ng-template [ngIf]="!ovPanelSelected && ovChatPanelSelected">
-		<ov-chat-panel *ovChatPanel id="custom-chat-panel"></ov-chat-panel>
-	</ng-template>
-
-	<ng-template [ngIf]="!ovPanelSelected && ovActivitiesPanelSelected">
-		<ov-activities-panel
-			*ovActivitiesPanel
-			[recordingActivity]="recordingActivity"
-			[broadcastingActivity]="broadcastingActivity"
-			(onBroadcastingStartRequested)="appendElement('onBroadcastingStartRequested')"
-			(onBroadcastingStopRequested)="appendElement('onBroadcastingStopRequested')"
-			(onRecordingDeleteRequested)="appendElement('onRecordingDeleteRequested')"
-			(onRecordingDownloadClicked)="appendElement('onRecordingDownloadClicked')"
-			(onRecordingPlayClicked)="appendElement('onRecordingPlayClicked')"
-			(onRecordingStartRequested)="appendElement('onRecordingStartRequested')"
-			(onRecordingStopRequested)="appendElement('onRecordingStopRequested')"
-			id="custom-activities-panel"
-		>
-			<ov-recording-activity *ngIf="recordingActivity"></ov-recording-activity>
-			<ov-broadcasting-activity *ngIf="broadcastingActivity" [broadcastingError]="broadcastingError"></ov-broadcasting-activity>
-		</ov-activities-panel>
-	</ng-template>
-
-	<ng-template [ngIf]="!ovPanelSelected && ovParticipantsPanelSelected">
-		<ov-participants-panel *ovParticipantsPanel id="custom-participants-panel">
-			<ng-template [ngIf]="ovParticipantPanelItemSelected">
-				<div *ovParticipantPanelItem="let participant" id="custom-participants-panel-item">
-					<ov-participant-panel-item [participant]="participant">
-						<ng-template [ngIf]="ovParticipantPanelItemElementsSelected">
+@if (!showDirectives) {
+	<ov-videoconference [token]="token" [prejoin]="false" [participantName]="'Testing'" (onParticipantLeft)="onParticipantLeft($event)">
+		<!-- TOOLBAR -->
+		@if (ovToolbarSelected) {
+			<ov-toolbar
+				*ovToolbar
+				id="custom-toolbar"
+				[screenshareButton]="screenshareBtn"
+				[fullscreenButton]="fullscreenBtn"
+				[backgroundEffectsButton]="backgroundEffectsBtn"
+				[settingsButton]="settingsBtn"
+				[leaveButton]="leaveBtn"
+				[participantsPanelButton]="participantsPanelBtn"
+				[activitiesPanelButton]="activitiesPanelBtn"
+				[chatPanelButton]="chatPanelBtn"
+				[displayRoomName]="displaySessionId"
+				[displayLogo]="displayLogo"
+				[broadcastingButton]="broadcastingBtn"
+				(onAudioEnabledChanged)="appendElement('onAudioEnabledChanged')"
+				(onVideoEnabledChanged)="appendElement('onVideoEnabledChanged')"
+				(onBroadcastingStopRequested)="appendElement('onBroadcastingStopRequested')"
+				(onFullscreenEnabledChanged)="appendElement('onFullscreenEnabledChanged')"
+				(onRecordingStartRequested)="appendElement('onRecordingStartRequested')"
+				(onRecordingStopRequested)="appendElement('onRecordingStopRequested')"
+				(onParticipantLeft)="appendElement('onParticipantLeft')"
+				(onScreenShareEnabledChanged)="appendElement('onScreenShareEnabledChanged')"
+			>
+				@if (ovToolbarAdditionalButtonsSelected) {
+					<div *ovToolbarAdditionalButtons id="custom-toolbar-additional-buttons">
+						<button mat-icon-button id="toolbar-additional-btn">
+							<mat-icon>fullscreen_exit</mat-icon>
+						</button>
+						<button mat-icon-button id="toolbar-additional-btn">
+							<mat-icon>fullscreen_exit</mat-icon>
+						</button>
+					</div>
+				}
+				@if (ovToolbarAdditionalPanelButtonsSelected) {
+					<div *ovToolbarAdditionalPanelButtons id="custom-toolbar-additional-panel-buttons">
+						<button mat-icon-button id="toolbar-additional-panel-btn">
+							<mat-icon>star</mat-icon>
+						</button>
+					</div>
+				}
+			</ov-toolbar>
+		}
+		@if (ovToolbarAdditionalButtonsSelected && !ovToolbarSelected) {
+			<div *ovToolbarAdditionalButtons id="custom-toolbar-additional-buttons">
+				<button mat-icon-button id="toolbar-additional-btn">
+					<mat-icon>fullscreen_exit</mat-icon>
+				</button>
+				<button mat-icon-button id="toolbar-additional-btn">
+					<mat-icon>fullscreen_exit</mat-icon>
+				</button>
+				<button mat-icon-button id="toolbar-additional-btn">
+					<mat-icon>star</mat-icon>
+				</button>
+			</div>
+		}
+		@if ((ovToolbarAdditionalPanelButtonsSelected && !ovToolbarSelected) || ovAdditionalPanelsSelected) {
+			<div *ovToolbarAdditionalPanelButtons id="custom-toolbar-additional-panel-buttons">
+				<button mat-icon-button id="toolbar-additional-panel-btn" (click)="toggleMyPanel('my-panel')">
+					<mat-icon>fullscreen_exit</mat-icon>
+				</button>
+			</div>
+		}
+		<!-- END TOOLBAR -->
+		<!-- PANELS -->
+		@if (ovPanelSelected) {
+			<ov-panel
+				*ovPanel
+				id="custom-panels"
+				(onActivitiesPanelStatusChanged)="appendElement('onActivitiesPanelStatusChanged')"
+				(onChatPanelStatusChanged)="appendElement('onChatPanelStatusChanged')"
+				(onParticipantsPanelStatusChanged)="appendElement('onParticipantsPanelStatusChanged')"
+				(onSettingsPanelStatusChanged)="appendElement('onSettingsPanelStatusChanged')"
+			>
+				@if (ovAdditionalPanelsSelected) {
+					<div *ovAdditionalPanels id="custom-additional-panel">
+						<h1 id="additional-panel-title">NEW PANEL</h1>
+					</div>
+				}
+				@if (ovActivitiesPanelSelected) {
+					<div *ovActivitiesPanel id="custom-activities-panel">
+						<h1 id="activities-panel-title">CUSTOM ACTIVITIES PANEL</h1>
+					</div>
+				}
+				@if (ovChatPanelSelected) {
+					<ov-chat-panel *ovChatPanel id="custom-chat-panel"></ov-chat-panel>
+				}
+				@if (ovParticipantsPanelSelected) {
+					<ov-participants-panel *ovParticipantsPanel id="custom-participants-panel">
+						@if (ovParticipantPanelItemSelected) {
+							<div *ovParticipantPanelItem="let participant" id="custom-participants-panel-item">
+								<ov-participant-panel-item [participant]="participant">
+									@if (ovParticipantPanelItemElementsSelected) {
+										<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
+											<button mat-icon-button id="hand-notification">
+												<mat-icon>front_hand</mat-icon>
+											</button>
+											<span> OK</span>
+										</div>
+									}
+								</ov-participant-panel-item>
+							</div>
+						}
+						@if (!ovParticipantPanelItemSelected && ovParticipantPanelItemElementsSelected) {
 							<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
 								<button mat-icon-button id="hand-notification">
 									<mat-icon>front_hand</mat-icon>
 								</button>
 								<span> OK</span>
 							</div>
-						</ng-template>
-					</ov-participant-panel-item>
-				</div>
-			</ng-template>
-
-			<ng-template [ngIf]="!ovParticipantPanelItemSelected && ovParticipantPanelItemElementsSelected">
-				<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
-					<button mat-icon-button id="hand-notification">
-						<mat-icon>front_hand</mat-icon>
-					</button>
-					<span> OK</span>
-				</div>
-			</ng-template>
-		</ov-participants-panel>
-	</ng-template>
-
-	<ng-template [ngIf]="!ovPanelSelected && !ovParticipantsPanelSelected && ovParticipantPanelItemSelected">
-		<div *ovParticipantPanelItem="let participant" id="custom-participants-panel-item">
-			<ov-participant-panel-item [participant]="participant" [muteButton]="participantItemMuteBtn">
-				<ng-template [ngIf]="ovParticipantPanelItemElementsSelected">
+						}
+					</ov-participants-panel>
+				}
+			</ov-panel>
+		}
+		@if (!ovPanelSelected && ovAdditionalPanelsSelected) {
+			<div *ovAdditionalPanels id="custom-additional-panel">
+				<h1 id="additional-panel-title">NEW PANEL</h1>
+			</div>
+		}
+		@if (!ovPanelSelected && ovChatPanelSelected) {
+			<ov-chat-panel *ovChatPanel id="custom-chat-panel"></ov-chat-panel>
+		}
+		@if (!ovPanelSelected && ovActivitiesPanelSelected) {
+			<ov-activities-panel
+				*ovActivitiesPanel
+				[recordingActivity]="recordingActivity"
+				[broadcastingActivity]="broadcastingActivity"
+				(onBroadcastingStartRequested)="appendElement('onBroadcastingStartRequested')"
+				(onBroadcastingStopRequested)="appendElement('onBroadcastingStopRequested')"
+				(onRecordingDeleteRequested)="appendElement('onRecordingDeleteRequested')"
+				(onRecordingDownloadClicked)="appendElement('onRecordingDownloadClicked')"
+				(onRecordingPlayClicked)="appendElement('onRecordingPlayClicked')"
+				(onRecordingStartRequested)="appendElement('onRecordingStartRequested')"
+				(onRecordingStopRequested)="appendElement('onRecordingStopRequested')"
+				id="custom-activities-panel"
+			>
+				@if (recordingActivity) {
+					<ov-recording-activity></ov-recording-activity>
+				}
+				@if (broadcastingActivity) {
+					<ov-broadcasting-activity [broadcastingError]="broadcastingError"></ov-broadcasting-activity>
+				}
+			</ov-activities-panel>
+		}
+		@if (!ovPanelSelected && ovParticipantsPanelSelected) {
+			<ov-participants-panel *ovParticipantsPanel id="custom-participants-panel">
+				@if (ovParticipantPanelItemSelected) {
+					<div *ovParticipantPanelItem="let participant" id="custom-participants-panel-item">
+						<ov-participant-panel-item [participant]="participant">
+							@if (ovParticipantPanelItemElementsSelected) {
+								<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
+									<button mat-icon-button id="hand-notification">
+										<mat-icon>front_hand</mat-icon>
+									</button>
+									<span> OK</span>
+								</div>
+							}
+						</ov-participant-panel-item>
+					</div>
+				}
+				@if (!ovParticipantPanelItemSelected && ovParticipantPanelItemElementsSelected) {
 					<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
 						<button mat-icon-button id="hand-notification">
 							<mat-icon>front_hand</mat-icon>
 						</button>
 						<span> OK</span>
 					</div>
-				</ng-template>
-			</ov-participant-panel-item>
-		</div>
-	</ng-template>
-
-	<ng-template
-		[ngIf]="
+				}
+			</ov-participants-panel>
+		}
+		@if (!ovPanelSelected && !ovParticipantsPanelSelected && ovParticipantPanelItemSelected) {
+			<div *ovParticipantPanelItem="let participant" id="custom-participants-panel-item">
+				<ov-participant-panel-item [participant]="participant" [muteButton]="participantItemMuteBtn">
+					@if (ovParticipantPanelItemElementsSelected) {
+						<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
+							<button mat-icon-button id="hand-notification">
+								<mat-icon>front_hand</mat-icon>
+							</button>
+							<span> OK</span>
+						</div>
+					}
+				</ov-participant-panel-item>
+			</div>
+		}
+		@if (
 			!ovPanelSelected && !ovParticipantsPanelSelected && !ovParticipantPanelItemSelected && ovParticipantPanelItemElementsSelected
-		"
-	>
-		<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
-			<button mat-icon-button id="hand-notification">
-				<mat-icon>front_hand</mat-icon>
-			</button>
-			<span> OK</span>
-		</div>
-	</ng-template>
-
-	<!-- END PANELS -->
-
-	<!-- LAYOUT -->
-
-	<ng-template [ngIf]="ovLayoutSelected">
-		<ov-layout *ovLayout id="custom-layout">
-			<ng-template [ngIf]="ovStreamSelected">
-				<div *ovStream="let track" id="custom-stream">
-					<p>EXTERNAL STREAM INSIDE OF LAYOUT</p>
-					<ov-stream [track]="track"></ov-stream>
-				</div>
-			</ng-template>
-		</ov-layout>
-	</ng-template>
-
-	<ng-template [ngIf]="!ovLayoutSelected && ovStreamSelected">
-		<div *ovStream="let track" id="custom-stream">
-			<p>EXTERNAL STREAM INSIDE OF LAYOUT</p>
-			<ov-stream
-				[track]="track"
-				[videoControls]="videoControls"
-				[displayAudioDetection]="audioDetection"
-				[displayParticipantName]="participantName"
-			></ov-stream>
-		</div>
-	</ng-template>
-
-	<!-- END LAYOUT -->
-</ov-videoconference>
+		) {
+			<div *ovParticipantPanelItemElements id="custom-participants-panel-item-element">
+				<button mat-icon-button id="hand-notification">
+					<mat-icon>front_hand</mat-icon>
+				</button>
+				<span> OK</span>
+			</div>
+		}
+		<!-- END PANELS -->
+		<!-- LAYOUT -->
+		@if (ovLayoutSelected) {
+			<ov-layout *ovLayout id="custom-layout">
+				@if (ovStreamSelected) {
+					<div *ovStream="let track" id="custom-stream">
+						<p>EXTERNAL STREAM INSIDE OF LAYOUT</p>
+						<ov-stream [track]="track"></ov-stream>
+					</div>
+				}
+			</ov-layout>
+		}
+		@if (!ovLayoutSelected && ovStreamSelected) {
+			<div *ovStream="let track" id="custom-stream">
+				<p>EXTERNAL STREAM INSIDE OF LAYOUT</p>
+				<ov-stream
+					[track]="track"
+					[videoControls]="videoControls"
+					[displayAudioDetection]="audioDetection"
+					[displayParticipantName]="participantName"
+				></ov-stream>
+			</div>
+		}
+		<!-- END LAYOUT -->
+	</ov-videoconference>
+}

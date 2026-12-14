@@ -2,13 +2,12 @@
 {
 	"compileOnSave": false,
 	"compilerOptions": {
-		"baseUrl": "./",
 		"outDir": "./dist/out-tsc",
 		"sourceMap": true,
 		"declaration": false,
-		"downlevelIteration": true,
 		"experimentalDecorators": true,
-		"moduleResolution": "node",
+		"strict": false,
+		"moduleResolution": "bundler",
 		"importHelpers": true,
 		"target": "ES2022",
 		"module": "es2020",
@@ -19,7 +18,7 @@
 		"skipDefaultLibCheck": true, // Livekit track processors fails with typescript types checking
 		///"skipLibCheck": true // Livekit track processors fails with typescript types checking
 		"paths": {
-			"openvidu-components-angular": ["projects/openvidu-components-angular/src/public-api"]
+			"openvidu-components-angular": ["./projects/openvidu-components-angular/src/public-api"]
 		}
 	}
 }

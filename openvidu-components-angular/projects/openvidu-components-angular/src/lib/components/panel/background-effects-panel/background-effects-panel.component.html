@@ -24,22 +24,23 @@
 		<div>
 			<h4 class="background-title">{{ 'PANEL.BACKGROUND.BLURRED_SECTION' | translate }}</h4>
 			<div>
-				<button
-					*ngFor="let effect of noEffectAndBlurredBackground"
-					mat-icon-button
-					class="effect-button"
-					[class.active-effect-btn]="backgroundSelectedId === effect.id"
-					(click)="applyBackground(effect)"
-					[attr.id]="effect.id + '-btn'"
-					[disabled]="!isVirtualBackgroundSupported()"
-					[matTooltip]="
-						effect.type === effectType.NONE
-							? ('PANEL.BACKGROUND.NO_EFFECTS' | translate)
-							: ('PANEL.BACKGROUND.BLURRED_EFFECT' | translate)
-					"
-				>
-					<mat-icon>{{ effect.thumbnail }}</mat-icon>
-				</button>
+				@for (effect of noEffectAndBlurredBackground; track effect) {
+					<button
+						mat-icon-button
+						class="effect-button"
+						[class.active-effect-btn]="backgroundSelectedId === effect.id"
+						(click)="applyBackground(effect)"
+						[attr.id]="effect.id + '-btn'"
+						[disabled]="!isVirtualBackgroundSupported()"
+						[matTooltip]="
+							effect.type === effectType.NONE
+								? ('PANEL.BACKGROUND.NO_EFFECTS' | translate)
+								: ('PANEL.BACKGROUND.BLURRED_EFFECT' | translate)
+						"
+					>
+						<mat-icon>{{ effect.thumbnail }}</mat-icon>
+					</button>
+				}
 			</div>
 		</div>
 		<hr />
@@ -47,16 +48,17 @@
 			<h4 class="background-title">{{ 'PANEL.BACKGROUND.IMAGES_SECTION' | translate }}</h4>
 
 			<div class="grid">
-				<div
-					*ngFor="let effect of backgroundImages"
-					class="effect-button"
-					[id]="'effect-' + effect.id"
-					[class.active-effect-btn]="backgroundSelectedId === effect.id"
-					[class.disabled]="!isVirtualBackgroundSupported()"
-					(click)="isVirtualBackgroundSupported() && applyBackground(effect)"
-				>
-					<img [src]="effect.thumbnail" />
-				</div>
+				@for (effect of backgroundImages; track effect) {
+					<div
+						class="effect-button"
+						[id]="'effect-' + effect.id"
+						[class.active-effect-btn]="backgroundSelectedId === effect.id"
+						[class.disabled]="!isVirtualBackgroundSupported()"
+						(click)="isVirtualBackgroundSupported() && applyBackground(effect)"
+					>
+						<img [src]="effect.thumbnail" />
+					</div>
+				}
 			</div>
 		</div>
 	</div>

@@ -1,4 +1,4 @@
-import { Component, ContentChild, EventEmitter, OnInit, Output, TemplateRef } from '@angular/core';
+import { Component, ContentChild, EventEmitter, OnInit, Output, TemplateRef, ChangeDetectionStrategy } from '@angular/core';
 import { Subject, takeUntil } from 'rxjs';
 import { PanelStatusInfo, PanelSettingsOptions, PanelType } from '../../../models/panel.model';
 import { OpenViduComponentsConfigService } from '../../../services/config/directive-config.service';
@@ -16,6 +16,7 @@ import { SettingsPanelGeneralAdditionalElementsDirective } from '../../../direct
 	selector: 'ov-settings-panel',
 	templateUrl: './settings-panel.component.html',
 	styleUrls: ['../panel.component.scss', './settings-panel.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class SettingsPanelComponent implements OnInit {

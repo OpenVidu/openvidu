@@ -1,4 +1,4 @@
-import { Component, OnInit, Output, EventEmitter, OnDestroy } from '@angular/core';
+import { Component, OnInit, Output, EventEmitter, OnDestroy, ChangeDetectionStrategy } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { RecordingDeleteRequestedEvent, RecordingInfo, RecordingStatus } from '../../models/recording.model';
 import { ActionService } from '../../services/action/action.service';
@@ -9,6 +9,7 @@ import { RecordingService } from '../../services/recording/recording.service';
 	selector: 'ov-admin-dashboard',
 	templateUrl: './admin-dashboard.component.html',
 	styleUrls: ['./admin-dashboard.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class AdminDashboardComponent implements OnInit, OnDestroy {
@@ -223,15 +224,15 @@ export class AdminDashboardComponent implements OnInit, OnDestroy {
 
 	private filterDeletedRecordings(recordings: RecordingInfo[]) {
 		this.recordings = this.recordings.filter(
-		  (recording) => !recording.markedForDeletion && recordings.some((r) => r.id === recording.id)
+			(recording) => !recording.markedForDeletion && recordings.some((r) => r.id === recording.id)
 		);
-	  }
+	}
 
-	  private mergeRecordings(recordings: RecordingInfo[]) {
+	private mergeRecordings(recordings: RecordingInfo[]) {
 		const recordingMap = new Map(this.recordings.map((recording) => [recording.id, recording]));
 		recordings.forEach((recording) => recordingMap.set(recording.id, recording));
 		this.recordings = Array.from(recordingMap.values());
-	  }
+	}
 
 	private sortRecordings() {
 		switch (this.sortByLegend) {
@@ -255,7 +256,6 @@ export class AdminDashboardComponent implements OnInit, OnDestroy {
 
 	private subscribeToAdminDirectives() {
 		this.recordingsSub = this.libService.adminRecordingsList$.subscribe((recordings: RecordingInfo[]) => {
-
 			// Remove the recordings that are marked for deletion
 			this.filterDeletedRecordings(recordings);
 

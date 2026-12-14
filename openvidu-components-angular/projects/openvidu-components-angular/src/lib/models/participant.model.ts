@@ -483,7 +483,8 @@ export class ParticipantModel {
 	 */
 	async publishData(data: Uint8Array, publishOptions: DataPublishOptions): Promise<void> {
 		if (this.participant instanceof LocalParticipant) {
-			return this.participant.publishData(data, publishOptions);
+			// livekit-client only takes a Uint8Array whose buffer is not shared
+			return this.participant.publishData(data as Uint8Array<ArrayBuffer>, publishOptions);
 		}
 		return Promise.reject("Remote participant can't publish data");
 	}

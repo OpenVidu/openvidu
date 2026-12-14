@@ -1,4 +1,4 @@
-import { Component, ElementRef, Input, OnDestroy, OnInit, ViewChild } from '@angular/core';
+import { Component, ElementRef, Input, OnDestroy, OnInit, ViewChild, ChangeDetectionStrategy } from '@angular/core';
 import { MatMenuPanel, MatMenuTrigger } from '@angular/material/menu';
 import { Track } from 'livekit-client';
 import { Subject, takeUntil } from 'rxjs';
@@ -16,6 +16,7 @@ import { ParticipantService } from '../../services/participant/participant.servi
 	selector: 'ov-stream',
 	templateUrl: './stream.component.html',
 	styleUrls: ['./stream.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class StreamComponent implements OnInit, OnDestroy {
@@ -188,33 +189,25 @@ export class StreamComponent implements OnInit, OnDestroy {
 	}
 
 	private subscribeToStreamDirectives() {
-		this.libService.minimal$
-			.pipe(takeUntil(this.destroy$))
-			.subscribe((value: boolean) => {
-				this.isMinimal = value;
-			});
+		this.libService.minimal$.pipe(takeUntil(this.destroy$)).subscribe((value: boolean) => {
+			this.isMinimal = value;
+		});
 
-		this.libService.displayParticipantName$
-			.pipe(takeUntil(this.destroy$))
-			.subscribe((value: boolean) => {
-				if (!this._hasDisplayParticipantNameOverride) {
-					this.showParticipantName = value;
-				}
-				// this.cd.markForCheck();
-			});
+		this.libService.displayParticipantName$.pipe(takeUntil(this.destroy$)).subscribe((value: boolean) => {
+			if (!this._hasDisplayParticipantNameOverride) {
+				this.showParticipantName = value;
+			}
+			// this.cd.markForCheck();
+		});
 
-		this.libService.displayAudioDetection$
-			.pipe(takeUntil(this.destroy$))
-			.subscribe((value: boolean) => {
-				this.showAudioDetection = value;
-				// this.cd.markForCheck();
-			});
+		this.libService.displayAudioDetection$.pipe(takeUntil(this.destroy$)).subscribe((value: boolean) => {
+			this.showAudioDetection = value;
+			// this.cd.markForCheck();
+		});
 
-		this.libService.streamVideoControls$
-			.pipe(takeUntil(this.destroy$))
-			.subscribe((value: boolean) => {
-				this.showVideoControls = value;
-				// this.cd.markForCheck();
-			});
+		this.libService.streamVideoControls$.pipe(takeUntil(this.destroy$)).subscribe((value: boolean) => {
+			this.showVideoControls = value;
+			// this.cd.markForCheck();
+		});
 	}
 }

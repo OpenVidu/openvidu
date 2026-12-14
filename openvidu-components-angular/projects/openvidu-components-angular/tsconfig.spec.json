@@ -1,27 +1,17 @@
 /* To learn more about this file see: https://angular.io/config/tsconfig. */
 {
-  "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "outDir": "../../out-tsc/spec",
-    "lib": [
-      "ES2021",
-      "DOM"
-    ],
-    "types": [
-      "jasmine",
-      "node",
-      "dom-mediacapture-transform"
-    ],
-    "moduleResolution": "bundler",
-    "experimentalDecorators": true,
-    "resolveJsonModule": true,
-    "skipDefaultLibCheck": true
-  },
-  "files": [
-    "src/test.ts"
-  ],
-  "include": [
-    "**/*.spec.ts",
-    "**/*.d.ts"
-  ]
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"outDir": "../../out-tsc/spec",
+		"types": ["jasmine", "node", "dom-mediacapture-transform"],
+		"moduleResolution": "bundler",
+		"experimentalDecorators": true,
+		"resolveJsonModule": true,
+		"skipDefaultLibCheck": true
+	},
+	"files": ["src/test.ts"],
+	"include": ["**/*.spec.ts", "**/*.d.ts"],
+	"angularCompilerOptions": {
+		"strictTemplates": false
+	}
 }

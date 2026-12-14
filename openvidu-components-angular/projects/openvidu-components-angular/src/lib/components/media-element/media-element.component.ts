@@ -1,5 +1,5 @@
 import { animate, style, transition, trigger } from '@angular/animations';
-import { AfterViewInit, Component, ElementRef, Input, OnDestroy, ViewChild } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, Input, OnDestroy, ViewChild, ChangeDetectionStrategy } from '@angular/core';
 import { Track } from 'livekit-client';
 
 /**
@@ -15,8 +15,12 @@ import { Track } from 'livekit-client';
 			[color]="avatarColor"
 			[hasEncryptionError]="hasEncryptionError"
 		></ov-video-poster>
-		<video #videoElement *ngIf="_track?.kind === 'video'" class="OV_video-element" [attr.id]="_track?.sid"></video>
-		<audio #audioElement *ngIf="_track?.kind === 'audio'" [attr.id]="_track?.sid"></audio>
+		@if (_track?.kind === 'video') {
+			<video #videoElement class="OV_video-element" [attr.id]="_track?.sid"></video>
+		}
+		@if (_track?.kind === 'audio') {
+			<audio #audioElement [attr.id]="_track?.sid"></audio>
+		}
 	`,
 	styleUrls: ['./media-element.component.scss'],
 	animations: [
@@ -25,6 +29,7 @@ import { Track } from 'livekit-client';
 			transition(':leave', [style({ opacity: 1 }), animate('200ms', style({ opacity: 0 }))])
 		])
 	],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class MediaElementComponent implements AfterViewInit, OnDestroy {

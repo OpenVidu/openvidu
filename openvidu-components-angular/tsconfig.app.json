@@ -1,12 +1,11 @@
 {
-  "extends": "./tsconfig.base.json",
-  "compilerOptions": {
-    "outDir": "./out-tsc/app"
-  },
-  "files": [
-    "src/main.ts"
-  ],
-  "include": [
-    "src/**/*.d.ts"
-  ]
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": {
+		"outDir": "./out-tsc/app"
+	},
+	"files": ["src/main.ts"],
+	"include": ["src/**/*.d.ts"],
+	"angularCompilerOptions": {
+		"strictTemplates": false
+	}
 }
