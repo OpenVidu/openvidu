@@ -70,7 +70,7 @@ describe('Testing CHAT features', () => {
 		const newTabScript = `window.open("${fixedUrl}&participantName=${pName}")`;
 		await browser.executeScript(newTabScript);
 		const tabs = await browser.getAllWindowHandles();
-		browser.switchTo().window(tabs[1]);
+		await browser.switchTo().window(tabs[1]);
 
 		await utils.checkLayoutPresent();
 
@@ -86,7 +86,7 @@ describe('Testing CHAT features', () => {
 		await utils.clickOn('#send-btn');
 
 		// Go to first tab
-		browser.switchTo().window(tabs[0]);
+		await browser.switchTo().window(tabs[0]);
 
 		await utils.waitForElement('.snackbarNotification');
 		await utils.togglePanel('chat');
