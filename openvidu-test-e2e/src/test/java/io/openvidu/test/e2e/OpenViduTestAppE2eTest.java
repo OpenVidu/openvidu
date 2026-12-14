@@ -94,6 +94,7 @@ import livekit.LivekitModels.ConnectionQuality;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.SimulcastCodecInfo;
 import livekit.LivekitModels.TrackInfo;
+import livekit.LivekitModels.VideoLayer;
 import okhttp3.Request;
 import okhttp3.Response;
 
@@ -3953,9 +3954,13 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * A screen share in AV1: livekit-client sends its backup codec as a single
-	 * layer, which the Firefox subscriber receives, as do the Chrome ones after
-	 * the regression
+	 * A screen share in AV1 with livekit-client's defaults: two simulcast streams
+	 * of L1T3 AV1, a LOW and a MEDIUM layer, and its backup codec as a single
+	 * layer, which the Firefox subscriber receives, as do the Chrome ones after the
+	 * regression. Before openvidu-livekit's fix, the VP8 backup had the two layers
+	 * of the track with no spatial layers until it was published, so the HIGH
+	 * quality of the Firefox subscriber came out as no quality at all, the
+	 * publisher was never asked for the backup and Firefox got no video
 	 */
 	@Test
 	@DisplayName("Backup codec screen share")
@@ -3964,12 +3969,9 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Future<OpenViduTestappUser> firefoxSetup = setupBrowserInBackground("firefox");
 		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
 		this.addBackupCodecPublisher(chromeUser, null, null, null);
-		// No camera: the screen is the only video track. And no simulcast: mediasoup
-		// refuses AV1 simulcast (one encoding per layer), which livekit-client would
-		// use for the screen
+		// No camera: the screen is the only video track
 		this.waitAndClick(chromeUser, "#room-options-btn-0");
 		chromeUser.getDriver().findElement(By.id("video-capture-false")).click();
-		chromeUser.getDriver().findElement(By.id("trackPublish-simulcast")).click();
 		this.waitAndClick(chromeUser, "#close-dialog-btn");
 		Thread.sleep(300);
 		this.addSubscriber(chromeUser, false);
@@ -3979,6 +3981,10 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		chromeUser.getEventManager().waitUntilEventReaches(0, "localTrackPublished", "RoomEvent", 1);
 		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
 		this.assertBackupCodecTrackCodecs("vp8");
+		final SimulcastCodecInfo av1 = this.getPublishedVideoTrackInfo("TestRoom", "CHROME_PUBLISHER").getCodecs(0);
+		Assertions.assertEquals(VideoLayer.Mode.ONE_SPATIAL_LAYER_PER_STREAM, av1.getVideoLayerMode(),
+				"The AV1 screen share goes out as simulcast, one stream per layer");
+		Assertions.assertEquals(2, av1.getLayersCount(), "Layers of the AV1 screen share");
 		this.waitUntilSubscriberDecodes(chromeUser, 1, "video/AV1");
 
 		OpenViduTestappUser firefoxUser = firefoxSetup.get();
@@ -4238,20 +4244,51 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * A Chrome publisher sends codec ("av1" or "vp9") with a VP8 backup and the
-	 * given policy; a Chrome subscriber receives codec. Then a Chrome subscriber
-	 * whose testapp renames codec in every offer it receives (or leaves it out of
-	 * the offers it makes, with a single peer connection) subscribes: it must
-	 * receive VP8, and the first subscriber end up with chromeCodecAfter
+	 * Same as {@link #backupCodecVP9SubscriberWithoutVP9Test()} with the VP9
+	 * camera in two spatial layers (L2T3_KEY), which livekit-client describes as a
+	 * MEDIUM and a LOW layer. The VP8 backup gets those two layers, and LiveKit
+	 * gives them their spatial layers only once the backup is published: before
+	 * openvidu-livekit's fix, the HIGH quality of the subscriber without VP9 came
+	 * out as no quality at all, the publisher was never asked for the backup and
+	 * that subscriber got no video
+	 */
+	@Test
+	@DisplayName("Backup codec VP9 two spatial layers subscriber without VP9")
+	void backupCodecVP9TwoSpatialLayersSubscriberWithoutVP9Test() throws Exception {
+		log.info("Backup codec VP9 two spatial layers subscriber without VP9");
+		backupCodecSubscriberWithoutCodecTest("SIMULCAST", "vp9", "L2T3_KEY", "video/VP9");
+	}
+
+	/**
+	 * A Chrome publisher sends codec ("av1" or "vp9") in L3T3_KEY with a VP8
+	 * backup and the given policy; a Chrome subscriber receives codec. Then a
+	 * Chrome subscriber whose testapp renames codec in every offer it receives (or
+	 * leaves it out of the offers it makes, with a single peer connection)
+	 * subscribes: it must receive VP8, and the first subscriber end up with
+	 * chromeCodecAfter
 	 */
 	private void backupCodecSubscriberWithoutCodecTest(String policy, String codec, String chromeCodecAfter)
 			throws Exception {
+		this.backupCodecSubscriberWithoutCodecTest(policy, codec, "L3T3_KEY", chromeCodecAfter);
+	}
+
+	/**
+	 * Same as
+	 * {@link #backupCodecSubscriberWithoutCodecTest(String, String, String)} with
+	 * codec in the given SVC scalability mode: the track must have one layer per
+	 * spatial layer of that mode
+	 */
+	private void backupCodecSubscriberWithoutCodecTest(String policy, String codec, String scalabilityMode,
+			String chromeCodecAfter) throws Exception {
 		OpenViduTestappUser chromeUser = setupBrowserAndConnectToOpenViduTestapp("chrome");
-		this.addBackupCodecPublisher(chromeUser, policy, null, null, codec);
+		this.addBackupCodecPublisher(chromeUser, policy, null, null, codec, scalabilityMode);
 		this.addSubscriber(chromeUser, false);
 		chromeUser.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
 		chromeUser.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
 		this.assertBackupCodecTrackCodecs(codec, "vp8");
+		Assertions.assertEquals(Character.getNumericValue(scalabilityMode.charAt(1)),
+				this.getPublishedVideoTrackInfo("TestRoom", "CHROME_PUBLISHER").getCodecs(0).getLayersCount(),
+				"Layers of the " + codec + " track published in " + scalabilityMode);
 		this.waitUntilSubscriberDecodes(chromeUser, 1, mimeOf(codec));
 
 		this.addSubscriber(chromeUser, false);
@@ -4362,9 +4399,19 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	 */
 	private int addBackupCodecPublisher(OpenViduTestappUser user, String policy, String backupCodec, int[] size,
 			String codec) throws Exception {
+		return this.addBackupCodecPublisher(user, policy, backupCodec, size, codec, "L3T3_KEY");
+	}
+
+	/**
+	 * Same as
+	 * {@link #addBackupCodecPublisher(OpenViduTestappUser, String, String, int[], String)},
+	 * publishing the camera in the given SVC scalability mode
+	 */
+	private int addBackupCodecPublisher(OpenViduTestappUser user, String policy, String backupCodec, int[] size,
+			String codec, String scalabilityMode) throws Exception {
 		final int instance = user.getDriver().findElements(By.cssSelector("app-openvidu-instance")).size();
 		this.addPublisher(user, false, true, true, false, false, true, size != null ? size[0] : null,
-				size != null ? size[1] : null, "L3T3_KEY");
+				size != null ? size[1] : null, scalabilityMode);
 		WebElement participantNameInput = user.getDriver().findElement(By.id("participant-name-input-" + instance));
 		participantNameInput.clear();
 		participantNameInput.sendKeys("CHROME_PUBLISHER");
@@ -4823,104 +4870,165 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	/**
-	 * The audio comes first on a downlink too short for it and the lowest video
-	 * layer. One bridged Chrome publishes audio and 720p simulcast video, and
-	 * another one subscribes to them behind a limit of 150 kbit/s on the media the
-	 * SFU sends it: room for the audio, not for the audio and the lowest video
-	 * layer together. The SFU must stop sending the video within 25 s. From 6 s
-	 * after it stops, once the queue of the limit has drained, less than 2% of the
-	 * audio played in 15 s may be concealment of lost or late packets. Then the
-	 * limit is removed, and the subscriber must decode 1280x720 again within 40 s.
-	 * The subscriber joins with a single peer connection, and then with two: the
-	 * SFU only leaves the downlink to an audio track that the subscriber reports
-	 * on, which it must do in both.
+	 * The audio comes first on a downlink too short for it and every frame of the
+	 * lowest video layer, whatever the codec of the video. One bridged Chrome
+	 * publishes audio and 720p video, VP8 and H.264 in three simulcast layers, VP9
+	 * and AV1 in L3T3_KEY SVC, and another one subscribes to them, with a single
+	 * peer connection, behind a limit of 150 kbit/s on the media that the SFU sends
+	 * it, for 50 s. The SFU may stop the video, or keep sending its lowest layer at
+	 * a lower frame rate where it tells the temporal layers of the codec apart, which
+	 * fits next to the audio. Either way, less than 5% of the audio played in the
+	 * last 20 s of the limit may be concealment of lost or late packets. The first
+	 * 30 s give the SFU time to lower the video and the queue of the limit time to
+	 * drain, which took 6 to 20 s. The 5% leave room for the second or two of
+	 * concealment that a video resumed or moved up behind the limit causes now and
+	 * then, while a video that keeps every frame of its lowest layer conceals 28 to
+	 * 55% of the audio. Then the limit is removed, and the subscriber must decode
+	 * 1280x720 again within 40 s. What the subscriber receives behind the limit is
+	 * logged second by second.
 	 */
-	@ParameterizedTest(name = "Audio first behind a downlink limit with {0} peer connection(s)")
-	@CsvSource({ "1", "2" })
+	@ParameterizedTest(name = "Audio first behind a downlink limit with {0}")
+	@CsvSource({ "vp8", "h264", "vp9", "av1" })
 	@OnlyMediasoup // LiveKit's allocator never pauses a video for lack of bandwidth by default
-	void audioFirstBehindDownlinkLimitTest(int peerConnections) throws Exception {
+	void audioFirstBehindDownlinkLimitTest(String codec) throws Exception {
+		final int limitSeconds = 50;
+		final int settleSeconds = 30;
+		final boolean svc = "vp9".equals(codec) || "av1".equals(codec);
 		final String livekitUrl = prepareNetemBrowsers();
 		final String roomName = "AudioFirst" + System.currentTimeMillis();
 		final OpenViduTestappUser publisher = setupNetemBrowserUser(livekitUrl);
-		this.addPublisher(publisher, false, true, false, false, true, true, 1280, 720, null);
+		this.addPublisher(publisher, false, !svc, false, false, true, true, 1280, 720, svc ? "L3T3_KEY" : null);
+		this.forceCodec(publisher, 0, codec);
 		this.setParticipantAndRoomName(publisher, 0, "Publisher", roomName);
 		final OpenViduTestappUser subscriber = setupNetemBrowserUser(livekitUrl);
 		this.addSubscriber(subscriber, false);
-		if (peerConnections == 2) {
-			this.disableSinglePeerConnection(subscriber, 0);
-		}
 		this.setParticipantAndRoomName(subscriber, 0, "Subscriber", roomName);
 		publisher.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
 		subscriber.getDriver().findElement(By.className("connect-btn")).sendKeys(Keys.ENTER);
 		subscriber.getEventManager().waitUntilEventReaches(0, "trackSubscribed", "ParticipantEvent", 2);
-		this.assertPeerConnections(subscriber, 0, peerConnections == 1);
+		this.assertPeerConnections(subscriber, 0, true);
 		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", System.currentTimeMillis(), 60,
 				"before the limit");
 		this.waitUntilRemoteAudioIsAudible(subscriber, "Publisher");
+		final JsonObject before = this.remoteMediaStats(subscriber, "Publisher");
+		Assertions.assertEquals("video/" + codec.toUpperCase(), mediaStat(before, "video", "codec"),
+				"The subscriber does not receive the video in the codec of the test");
 
 		final String browser = getNetemContainerName(subscriber);
-		final WebElement video = subscriber.getDriver()
-				.findElement(By.cssSelector("#openvidu-instance-0 video.remote"));
 		NetworkConditioner.limitInboundUdp(browser, 150);
 		final long limitStart = System.currentTimeMillis();
-		final long videoStopped = this.waitUntilSubscriberVideoStops(subscriber, video, limitStart, 25);
-		log.info("The SFU stopped the video {} ms after the limit started", videoStopped - limitStart);
-		Thread.sleep(Math.max(0, videoStopped + 6000 - System.currentTimeMillis()));
-		final JsonObject settled = this.remoteAudioStats(subscriber, "Publisher");
-		Thread.sleep(15000);
-		final JsonObject limitEnd = this.remoteAudioStats(subscriber, "Publisher");
+		final List<JsonObject> trace = this.traceRemoteMedia(subscriber, "Publisher", limitStart, limitSeconds);
 		final String limitStats = NetworkConditioner.limitInboundUdp(browser, 0);
 		final long limitRemoved = System.currentTimeMillis();
 		log.info("Downlink limit statistics: {}", limitStats);
 		this.assertLimitCarriedMedia(limitStats, (int) ((limitRemoved - limitStart) / 1000));
 
-		final String audio = String.format(Locale.ROOT, "%.1f%% of the audio concealed, %d packets lost of %d",
-				this.concealedPercent(settled, limitEnd),
-				(long) (audioStat(limitEnd, "packetsLost") - audioStat(settled, "packetsLost")),
-				(long) (audioStat(limitEnd, "packetsReceived") - audioStat(settled, "packetsReceived")));
-		log.info("Behind the limit, once settled: {}", audio);
-		Assertions.assertTrue(this.concealedPercent(settled, limitEnd) < 2,
-				"2% or more of the audio was concealed behind the limit: " + audio);
+		int settledIndex = 0;
+		while (trace.get(settledIndex).get("sinceLimitMs").getAsLong() < settleSeconds * 1000L) {
+			settledIndex++;
+		}
+		double worstSecond = 0;
+		for (int i = settledIndex + 1; i < trace.size(); i++) {
+			worstSecond = Math.max(worstSecond, this.concealedPercent(trace.get(i - 1).getAsJsonObject("audio"),
+					trace.get(i).getAsJsonObject("audio")));
+		}
+		final JsonObject settled = trace.get(settledIndex);
+		final JsonObject limitEnd = trace.get(trace.size() - 1);
+		final JsonObject settledAudio = settled.getAsJsonObject("audio");
+		final JsonObject limitEndAudio = limitEnd.getAsJsonObject("audio");
+		final double concealed = this.concealedPercent(settledAudio, limitEndAudio);
+		final String audio = String.format(Locale.ROOT,
+				"%.1f%% of the audio concealed (%.1f%% in the worst second), %d packets lost of %d."
+						+ " Video: %d bytes, %d frames decoded",
+				concealed, worstSecond,
+				(long) (audioStat(limitEndAudio, "packetsLost") - audioStat(settledAudio, "packetsLost")),
+				(long) (audioStat(limitEndAudio, "packetsReceived") - audioStat(settledAudio, "packetsReceived")),
+				(long) (mediaCounter(limitEnd, "bytesReceived") - mediaCounter(settled, "bytesReceived")),
+				(long) (mediaCounter(limitEnd, "framesDecoded") - mediaCounter(settled, "framesDecoded")));
+		log.info("Behind the limit, from {} s to its end: {}", settleSeconds, audio);
+		Assertions.assertTrue(concealed < 5, "5% or more of the audio was concealed in the last "
+				+ (limitSeconds - settleSeconds) + " s of the limit: " + audio);
 		this.waitUntilSubscriberDecodes1280(subscriber, 0, "Subscriber", limitRemoved, 40, "after the limit");
 	}
 
-	// When the subscriber's video stopped arriving: the first of three samples,
-	// about 1 s apart, with no video byte between them. The SFU stops a video whose
-	// lowest layer its estimate has not paid for during a few seconds. Behind the
-	// 150 kbit/s of audioFirstBehindDownlinkLimitTest the estimate hovers around
-	// that price, and the video stopped 8 to 11 s into the limit
-	private long waitUntilSubscriberVideoStops(OpenViduTestappUser user, WebElement video, long since, int seconds)
+	// Samples the audio and the video that the testapp instance 0 of the user
+	// receives from a remote participant about every second, from since until
+	// since + seconds, logging each second, and returns every sample with its time
+	// since since as "sinceLimitMs"
+	private List<JsonObject> traceRemoteMedia(OpenViduTestappUser user, String identity, long since, int seconds)
 			throws InterruptedException {
-		final long deadline = since + seconds * 1000L;
-		JsonObject layer = this.getSubscriberVideoLayer(user, video);
-		long bytes = getLayerCounter(layer, "bytesReceived");
-		long sampledAt = System.currentTimeMillis();
-		long stalledSince = 0;
-		while (System.currentTimeMillis() < deadline) {
-			Thread.sleep(1000);
-			layer = this.getSubscriberVideoLayer(user, video);
-			final long now = getLayerCounter(layer, "bytesReceived");
-			if (!isStatPresent(now) || now != bytes) {
-				stalledSince = 0;
-			} else if (stalledSince == 0) {
-				stalledSince = sampledAt;
-			} else {
-				return stalledSince;
+		final List<JsonObject> trace = new ArrayList<>();
+		while (true) {
+			final JsonObject sample = this.remoteMediaStats(user, identity);
+			final long sinceMs = System.currentTimeMillis() - since;
+			sample.addProperty("sinceLimitMs", sinceMs);
+			if (!trace.isEmpty()) {
+				final JsonObject previous = trace.get(trace.size() - 1);
+				final JsonObject audio = sample.getAsJsonObject("audio");
+				final JsonObject previousAudio = previous.getAsJsonObject("audio");
+				log.info(String.format(Locale.ROOT,
+						"Behind the limit at %.1f s: audio %.1f%% concealed, %d packets; video %d bytes, %d frames"
+								+ " decoded, %s x %s at %s fps",
+						sinceMs / 1000.0, this.concealedPercent(previousAudio, audio),
+						(long) (audioStat(audio, "packetsReceived") - audioStat(previousAudio, "packetsReceived")),
+						(long) (mediaCounter(sample, "bytesReceived") - mediaCounter(previous, "bytesReceived")),
+						(long) (mediaCounter(sample, "framesDecoded") - mediaCounter(previous, "framesDecoded")),
+						mediaStat(sample, "video", "frameWidth"), mediaStat(sample, "video", "frameHeight"),
+						mediaStat(sample, "video", "framesPerSecond")));
 			}
-			bytes = now;
-			sampledAt = System.currentTimeMillis();
+			trace.add(sample);
+			if (sinceMs >= seconds * 1000L) {
+				return trace;
+			}
+			Thread.sleep(Math.max(0, since + (sinceMs / 1000 + 1) * 1000 - System.currentTimeMillis()));
 		}
-		Assertions.fail("The SFU did not stop the video within " + seconds
-				+ " s behind a downlink too short for it and the audio. " + describeSubscriberVideoLayer(layer));
-		return -1;
 	}
 
-	// The inbound-rtp stats of the audio of a remote participant in testapp instance 0
-	private JsonObject remoteAudioStats(OpenViduTestappUser user, String identity) {
+	// The inbound-rtp stats of the audio and of the video that testapp instance 0
+	// receives from a remote participant, read together, as "audio" and "video".
+	// The video's also carry the MIME type of its codec as "codec"
+	private static final String REMOTE_MEDIA_STATS_SCRIPT = "const done = arguments[arguments.length - 1];"
+			+ "const participant = window['room_' + arguments[1]].remoteParticipants.get(arguments[0]);"
+			+ "const receiverOf = publications => {"
+			+ "  const publication = Array.from(publications.values())[0];"
+			+ "  return publication && publication.track && publication.track.receiver;"
+			+ "};"
+			+ "const audio = participant && receiverOf(participant.audioTrackPublications);"
+			+ "const video = participant && receiverOf(participant.videoTrackPublications);"
+			+ "if (!audio || !video) { done('no audio and video tracks of ' + arguments[0]); return; }"
+			+ "const inbound = receiver => receiver.getStats().then(stats => {"
+			+ "  const codecs = {};"
+			+ "  let rtp = null;"
+			+ "  stats.forEach(s => { if (s.type === 'codec') codecs[s.id] = s.mimeType; });"
+			+ "  stats.forEach(s => { if (s.type === 'inbound-rtp') { rtp = JSON.parse(JSON.stringify(s));"
+			+ "    rtp.codec = codecs[s.codecId]; } });"
+			+ "  return rtp;"
+			+ "});"
+			+ "Promise.all([inbound(audio), inbound(video)])"
+			+ "  .then(([a, v]) => done(JSON.stringify({ audio: a, video: v })), e => done('getStats failed: ' + e));";
+
+	private JsonObject remoteMediaStats(OpenViduTestappUser user, String identity) {
 		final String stats = String.valueOf(
-				((JavascriptExecutor) user.getDriver()).executeAsyncScript(REMOTE_AUDIO_STATS_SCRIPT, identity, 0));
-		Assertions.assertTrue(stats.startsWith("{"), "No audio stats of " + identity + ": " + stats);
-		return JsonParser.parseString(stats).getAsJsonObject();
+				((JavascriptExecutor) user.getDriver()).executeAsyncScript(REMOTE_MEDIA_STATS_SCRIPT, identity, 0));
+		Assertions.assertTrue(stats.startsWith("{"), "No media stats of " + identity + ": " + stats);
+		final JsonObject media = JsonParser.parseString(stats).getAsJsonObject();
+		Assertions.assertTrue(media.get("audio").isJsonObject(), "No inbound audio of " + identity + ": " + stats);
+		return media;
+	}
+
+	// A stat of the audio or the video of a sample of remoteMediaStats, as text,
+	// or "absent"
+	private static String mediaStat(JsonObject sample, String kind, String name) {
+		final JsonElement stats = sample.get(kind);
+		final JsonElement stat = stats != null && stats.isJsonObject() ? stats.getAsJsonObject().get(name) : null;
+		return stat == null || stat.isJsonNull() ? "absent" : stat.getAsString();
+	}
+
+	// A counter of the video of a sample of remoteMediaStats, 0 while there is no
+	// inbound video, which getStats() reports once its first packet arrives
+	private static double mediaCounter(JsonObject sample, String name) {
+		final JsonElement video = sample.get("video");
+		return video != null && video.isJsonObject() ? audioStat(video.getAsJsonObject(), name) : 0;
 	}
 
 	// The share of the audio samples played between two samples of the stats that
@@ -5515,6 +5623,139 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		assertVideoResumesOnTopLayer(user, subscriberVideo, 0);
 
 		gracefullyLeaveParticipants(user, 2);
+	}
+
+	/**
+	 * A new video reaches its subscriber at its full frame rate from its first
+	 * frame, whatever its codec: VP8 and H.264 in three simulcast layers, VP9 and
+	 * AV1 in L3T3_KEY SVC. The camera captures 4 fps, as LiveKit's slower screen
+	 * share presets do (3 and 5 fps). The subscriber receives it until its
+	 * bandwidth estimate settles, then the publisher unpublishes it and publishes
+	 * a new one, and the subscriber may miss at most one of the frames that the
+	 * camera captures in the 2 s after the first one it decodes. A video that
+	 * starts on its lowest temporal layer gets one frame in four until the SFU
+	 * moves it up, which at 4 fps cannot happen before the upper layers have sent
+	 * their first frames: it misses 3 of those 8 frames at least.
+	 */
+	@ParameterizedTest(name = "New video at its full frame rate with {0}")
+	@CsvSource({ "vp8", "h264", "vp9", "av1" })
+	void newVideoAtFullFrameRateTest(String codec) throws Exception {
+		final boolean svc = "vp9".equals(codec) || "av1".equals(codec);
+		final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		this.addPublisher(user, false, !svc, false, false, false, true, 640, 480, svc ? "L3T3_KEY" : null);
+		this.forceCodec(user, 0, codec);
+		this.waitAndClick(user, "#room-options-btn-0");
+		final WebElement frameRate = user.getDriver().findElement(By.id("resolution-video-capture-options-frameRate"));
+		frameRate.clear();
+		frameRate.sendKeys("4");
+		this.waitAndClick(user, "#close-dialog-btn");
+		Thread.sleep(300);
+		this.addSubscriber(user, false);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
+		this.waitUntilSubscriberFrameWidthIs(user,
+				user.getDriver().findElement(By.cssSelector("#openvidu-instance-1 video.remote")),
+				CAMERA_TOP_LAYER_WIDTH);
+		Thread.sleep(5000);
+
+		this.unpublishCamera(user, 0, 1);
+		user.getEventManager().waitUntilEventReaches(1, "trackUnsubscribed", "ParticipantEvent", 1);
+		this.publishCamera(user, 0, 2);
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 2);
+		this.assertNewVideoAtFullFrameRate(user, codec);
+		gracefullyLeaveParticipants(user, 2);
+	}
+
+	/**
+	 * A screen share published with livekit-client's defaults reaches its
+	 * subscriber at its full frame rate, whatever its codec. It goes out as two
+	 * simulcast streams, in L1T3 for VP9 and AV1. The screen is captured at
+	 * 1280x720 and 4 fps, under the 5 fps that livekit-client gives that size, and
+	 * the subscriber may miss at most one of the frames captured in the 2 s after
+	 * the first one it decodes. A stream forwarded only on its lowest temporal
+	 * layer gives it one frame in four with L1T3.
+	 */
+	@ParameterizedTest(name = "Screen share at its full frame rate with {0}")
+	@CsvSource({ "vp8", "h264", "vp9", "av1" })
+	void screenShareAtFullFrameRateTest(String codec) throws Exception {
+		final OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
+		this.addPublisher(user, false, true, false, false, false, false, null, null, null);
+		this.forceCodec(user, 0, codec);
+		this.waitAndClick(user, "#room-options-btn-0");
+		final String screenOptions = "//a[contains(@href,'ScreenShareCaptureOptions')]/ancestor::div[1]";
+		final String custom = "mat-radio-group/mat-radio-button[contains(., 'Custom')]";
+		for (String radio : new String[] { "/", "//label[text()='Resolution']/following-sibling::" }) {
+			user.getWaiter().until(ExpectedConditions.elementToBeClickable(By.xpath(screenOptions + radio + custom)))
+					.click();
+		}
+		for (String[] field : new String[][] { { "width", "1280" }, { "height", "720" }, { "frameRate", "4" } }) {
+			final WebElement input = user.getDriver().findElement(By.id("resolution-screen-capture-options-" + field[0]));
+			input.clear();
+			input.sendKeys(field[1]);
+		}
+		this.waitAndClick(user, "#close-dialog-btn");
+		Thread.sleep(300);
+		this.addSubscriber(user, false);
+		user.getDriver().findElements(By.className("connect-btn")).forEach(el -> el.sendKeys(Keys.ENTER));
+		user.getEventManager().waitUntilEventReaches(1, "trackSubscribed", "ParticipantEvent", 1);
+		this.assertNewVideoAtFullFrameRate(user, codec);
+		gracefullyLeaveParticipants(user, 2);
+	}
+
+	// Testapp instance 1 decodes, in the given codec, every frame but one of those
+	// that instance 0 captures in the 2 s after the first frame of its video that
+	// instance 1 decodes
+	private void assertNewVideoAtFullFrameRate(OpenViduTestappUser user, String codec) throws Exception {
+		final long subscribed = System.currentTimeMillis();
+		JsonObject first = this.newVideoFrames(user);
+		while (first.get("decoded").getAsLong() == 0) {
+			Assertions.assertTrue(System.currentTimeMillis() - subscribed < 10000,
+					"The subscriber decoded no frame of the new video in 10 s: " + first);
+			Thread.sleep(50);
+			first = this.newVideoFrames(user);
+		}
+		Thread.sleep(2000);
+		final JsonObject last = this.newVideoFrames(user);
+		final long captured = last.get("captured").getAsLong() - first.get("captured").getAsLong();
+		final long decoded = last.get("decoded").getAsLong() - first.get("decoded").getAsLong();
+		final String frames = decoded + " of the " + captured + " frames captured in the 2 s after the first one"
+				+ " the subscriber decoded, the last at " + last.get("width") + " px wide";
+		log.info("New video: {}", frames);
+		Assertions.assertEquals("video/" + codec.toUpperCase(), last.get("codec").getAsString(),
+				"The subscriber does not receive the new video in the codec of the test");
+		Assertions.assertTrue(decoded >= captured - 1, "The subscriber decoded only " + frames);
+	}
+
+	// The frames that the video of testapp instance 0 has captured and the ones of
+	// it that instance 1 has decoded, with the width and the codec of what
+	// instance 1 decodes. Not the frames encoded, which count each spatial layer of
+	// an SVC video
+	private static final String NEW_VIDEO_FRAMES_SCRIPT = """
+			const done = arguments[arguments.length - 1];
+			const videoTrack = participant => Array.from(participant.videoTrackPublications.values())[0]?.track;
+			const publisher = window.room_0.localParticipant;
+			const remote = window.room_1.remoteParticipants.get(publisher.identity);
+			const sender = videoTrack(publisher)?.sender;
+			const receiver = remote && videoTrack(remote)?.receiver;
+			if (!sender || !receiver) { done('no video of ' + publisher.identity); return; }
+			Promise.all([sender.getStats(), receiver.getStats()]).then(([sent, received]) => {
+				const frames = { ms: Date.now(), captured: 0, decoded: 0 };
+				sent.forEach(s => { if (s.type === 'media-source') frames.captured = s.frames || 0; });
+				received.forEach(s => {
+					if (s.type !== 'inbound-rtp') return;
+					frames.decoded = s.framesDecoded || 0;
+					frames.width = s.frameWidth;
+					frames.codec = received.get(s.codecId)?.mimeType;
+				});
+				done(JSON.stringify(frames));
+			}, e => done('getStats failed: ' + e));
+			""";
+
+	private JsonObject newVideoFrames(OpenViduTestappUser user) {
+		final String frames = String
+				.valueOf(((JavascriptExecutor) user.getDriver()).executeAsyncScript(NEW_VIDEO_FRAMES_SCRIPT));
+		Assertions.assertTrue(frames.startsWith("{"), "No frames of the new video: " + frames);
+		return JsonParser.parseString(frames).getAsJsonObject();
 	}
 
 	/**
@@ -6697,6 +6938,24 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	}
 
 	@Test
+	@DisplayName("SVC VP9 (L2T1_KEY)")
+	void svcVP9L2T1_KEYTest() throws Exception {
+		svcTest("VP9", "L2T1_KEY", false);
+	}
+
+	@Test
+	@DisplayName("SVC VP9 (L3T1)")
+	void svcVP9L3T1Test() throws Exception {
+		svcTest("VP9", "L3T1", false);
+	}
+
+	@Test
+	@DisplayName("SVC VP9 (L3T2_KEY)")
+	void svcVP9L3T2_KEYTest() throws Exception {
+		svcTest("VP9", "L3T2_KEY", false);
+	}
+
+	@Test
 	@DisplayName("SVC AV1 (L1T1)")
 	void svcAV1L1T1Test() throws Exception {
 		svcTest("AV1", "L1T1", false);
@@ -6724,6 +6983,24 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 	@DisplayName("SVC AV1 (L3T3_KEY)")
 	void svcAV1L3T3_KEYTest() throws Exception {
 		svcTest("AV1", "L3T3_KEY", false);
+	}
+
+	@Test
+	@DisplayName("SVC AV1 (L2T1_KEY)")
+	void svcAV1L2T1_KEYTest() throws Exception {
+		svcTest("AV1", "L2T1_KEY", false);
+	}
+
+	@Test
+	@DisplayName("SVC AV1 (L3T1)")
+	void svcAV1L3T1Test() throws Exception {
+		svcTest("AV1", "L3T1", false);
+	}
+
+	@Test
+	@DisplayName("SVC AV1 (L3T2_KEY)")
+	void svcAV1L3T2_KEYTest() throws Exception {
+		svcTest("AV1", "L3T2_KEY", false);
 	}
 
 	@Test
