@@ -236,6 +236,7 @@ export class SessionComponent implements OnInit, OnDestroy {
 		this.subscribeToParticipantConnected();
 		this.subscribeToTrackSubscribed();
 		this.subscribeToTrackUnsubscribed();
+		this.subscribeToTrackUnpublished();
 		this.subscribeToParticipantDisconnected();
 		this.subscribeToParticipantMetadataChanged();
 
@@ -426,6 +427,21 @@ export class SessionComponent implements OnInit, OnDestroy {
 				// 	}
 			}
 		);
+	}
+
+	/**
+	 * A RemoteParticipant has unpublished a track.
+	 * livekit-client emits TrackUnsubscribed while the publication is still listed in the participant. When the server ends the
+	 * subscription before it announces the unpublication, TrackUnpublished is the only event emitted after the publication is
+	 * removed: LiveKit server 1.14 and later send the participant updates of a publisher at most every 100 ms, so when a screen
+	 * share stops, the update that removes its audio track comes after the renegotiation that ends that track. The participant is
+	 * refreshed here so that no stream component is left for the publication.
+	 */
+	private subscribeToTrackUnpublished() {
+		this.room.on(RoomEvent.TrackUnpublished, (publication: RemoteTrackPublication, participant: RemoteParticipant) => {
+			this.log.d('TrackUnpublished', publication, participant);
+			this.participantService.removeRemoteParticipantTrack(participant, publication.trackSid);
+		});
 	}
 
 	private subscribeToParticipantDisconnected() {
