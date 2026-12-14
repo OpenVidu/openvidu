@@ -7,12 +7,12 @@
 				<button
 					mat-flat-button
 					class="toggle-section"
-				[disabled]="!hasAudioDevices() || microphoneStatusChanging"
-				[class.device-enabled]="isMicrophoneEnabled"
-				[class.device-disabled]="!isMicrophoneEnabled"
-				(click)="toggleMic($event)"
-				[matTooltip]="isMicrophoneEnabled ? ('TOOLBAR.MUTE_AUDIO' | translate) : ('TOOLBAR.UNMUTE_AUDIO' | translate)"
-				[matTooltipDisabled]="!hasAudioDevices()"
+					[disabled]="!hasAudioDevices() || microphoneStatusChanging"
+					[class.device-enabled]="isMicrophoneEnabled"
+					[class.device-disabled]="!isMicrophoneEnabled"
+					(click)="toggleMic($event)"
+					[matTooltip]="isMicrophoneEnabled ? ('TOOLBAR.MUTE_AUDIO' | translate) : ('TOOLBAR.UNMUTE_AUDIO' | translate)"
+					[matTooltipDisabled]="!hasAudioDevices()"
 					id="microphone-button"
 				>
 					<mat-icon [id]="isMicrophoneEnabled ? 'mic' : 'mic_off'">{{ isMicrophoneEnabled ? 'mic' : 'mic_off' }}</mat-icon>
@@ -50,13 +50,15 @@
 							mat-flat-button
 							id="audio-dropdown"
 							class="selector-button"
-						[disabled]="microphoneStatusChanging || microphones().length <= 1"
-						[matMenuTriggerFor]="microphoneMenu"
-						[attr.aria-expanded]="false"
-					>
-						<mat-icon class="device-icon">mic</mat-icon>
-						<span class="selected-device-name">{{ microphoneSelected()?.label || 'No microphone selected' }}</span>
-						<mat-icon class="dropdown-icon" *ngIf="microphones().length > 1">expand_more</mat-icon>
+							[disabled]="microphoneStatusChanging || microphones().length <= 1"
+							[matMenuTriggerFor]="microphoneMenu"
+							[attr.aria-expanded]="false"
+						>
+							<mat-icon class="device-icon">mic</mat-icon>
+							<span class="selected-device-name">{{ microphoneSelected()?.label || 'No microphone selected' }}</span>
+							@if (microphones().length > 1) {
+								<mat-icon class="dropdown-icon">expand_more</mat-icon>
+							}
 						</button>
 					</div>
 				} @else {
@@ -66,7 +68,7 @@
 							<div class="selector-button disabled">
 								<mat-icon class="device-icon">mic_off</mat-icon>
 								<span class="selected-device-name">
-								{{ !hasAudioDevices() ? ('PREJOIN.NO_AUDIO_DEVICE' | translate) : 'Microphone disabled' }}
+									{{ !hasAudioDevices() ? ('PREJOIN.NO_AUDIO_DEVICE' | translate) : 'Microphone disabled' }}
 								</span>
 							</div>
 						</div>
@@ -91,7 +93,9 @@
 				(click)="onMicrophoneSelected({ value: microphone })"
 				[class.selected]="microphone.device === microphoneSelected()?.device"
 			>
-				<mat-icon *ngIf="microphone.device === microphoneSelected()?.device">check</mat-icon>
+				@if (microphone.device === microphoneSelected()?.device) {
+					<mat-icon>check</mat-icon>
+				}
 				<span>{{ microphone.label }}</span>
 			</button>
 		}

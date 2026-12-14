@@ -25,7 +25,9 @@
 				[class.selected]="langSelected?.lang === lang.lang"
 				class="language-option"
 			>
-				<mat-icon *ngIf="langSelected?.lang === lang.lang" class="check-icon">check</mat-icon>
+				@if (langSelected?.lang === lang.lang) {
+					<mat-icon class="check-icon">check</mat-icon>
+				}
 				<span class="lang-option-name">{{ lang.name }}</span>
 			</button>
 		}

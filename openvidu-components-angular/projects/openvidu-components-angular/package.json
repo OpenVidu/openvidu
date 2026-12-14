@@ -7,12 +7,12 @@
 		"tslib": "^2.3.0"
 	},
 	"peerDependencies": {
-		"@angular/animations": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0",
-		"@angular/cdk": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0",
-		"@angular/common": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0",
-		"@angular/core": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0",
-		"@angular/forms": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0",
-		"@angular/material": "^17.0.0 || ^18.0.0 || ^19.0.0 || ^20.0.0",
+		"@angular/animations": "^22.0.0",
+		"@angular/cdk": "^22.0.0",
+		"@angular/common": "^22.0.0",
+		"@angular/core": "^22.0.0",
+		"@angular/forms": "^22.0.0",
+		"@angular/material": "^22.0.0",
 		"autolinker": "^4.0.0",
 		"buffer": "^6.0.3",
 		"livekit-client": "^2.26.3",

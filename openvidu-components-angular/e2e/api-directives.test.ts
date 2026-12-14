@@ -51,7 +51,7 @@ describe('Testing API Directives', () => {
 		await utils.checkLayoutPresent();
 
 		// Checking if stream component is present
-		utils.checkStreamIsPresent();
+		await utils.checkStreamIsPresent();
 
 		// Checking if toolbar is present
 		await utils.checkToolbarIsPresent();
@@ -192,7 +192,7 @@ describe('Testing API Directives', () => {
 
 		// Go to first tab
 		const tabs = await browser.getAllWindowHandles();
-		browser.switchTo().window(tabs[1]);
+		await browser.switchTo().window(tabs[1]);
 
 		await utils.checkPrejoinIsPresent();
 		await utils.waitForElement('#join-button');
@@ -216,7 +216,7 @@ describe('Testing API Directives', () => {
 
 		// Go to first tab
 		const tabs = await browser.getAllWindowHandles();
-		browser.switchTo().window(tabs[1]);
+		await browser.switchTo().window(tabs[1]);
 
 		// Checking if token error is displayed
 		await utils.waitForElement('#openvidu-dialog');
@@ -564,7 +564,7 @@ describe('Testing API Directives', () => {
 
 		// Go to first tab
 		const tabs = await browser.getAllWindowHandles();
-		browser.switchTo().window(tabs[0]);
+		await browser.switchTo().window(tabs[0]);
 
 		// Checking if mute button is not displayed in participant item
 		await utils.waitForElement('#remote-participant-item');

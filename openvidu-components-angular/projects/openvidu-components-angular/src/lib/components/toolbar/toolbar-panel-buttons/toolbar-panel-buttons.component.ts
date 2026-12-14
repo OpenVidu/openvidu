@@ -1,10 +1,11 @@
-import { Component, TemplateRef, computed, input, output } from '@angular/core';
+import { Component, TemplateRef, computed, input, output, ChangeDetectionStrategy } from '@angular/core';
 import { ViewportService } from '../../../services/viewport/viewport.service';
 
 @Component({
 	selector: 'ov-toolbar-panel-buttons',
 	templateUrl: './toolbar-panel-buttons.component.html',
 	styleUrl: './toolbar-panel-buttons.component.scss',
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class ToolbarPanelButtonsComponent {
@@ -45,7 +46,7 @@ export class ToolbarPanelButtonsComponent {
 
 	// Computed property to determine if we should show collapsed menu
 	get shouldShowCollapsed(): boolean {
-		return this.viewportService.isMobileView()
+		return this.viewportService.isMobileView();
 	}
 
 	// Local methods that emit events

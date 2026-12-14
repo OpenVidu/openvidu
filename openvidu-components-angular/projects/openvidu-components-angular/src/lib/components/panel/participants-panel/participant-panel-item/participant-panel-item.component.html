@@ -1,7 +1,11 @@
 <mat-list>
 	<mat-list-item>
 		<!-- Main participant container with improved structure -->
-		<div class="participant-container" [attr.data-participant-id]="_participant?.sid" [attr.data-participant-name]="participantDisplayName">
+		<div
+			class="participant-container"
+			[attr.data-participant-id]="_participant?.sid"
+			[attr.data-participant-name]="participantDisplayName"
+		>
 			<!-- Avatar section with dynamic color -->
 			<div
 				class="participant-avatar"
@@ -17,9 +21,11 @@
 				<div class="participant-name-row">
 					<div class="participant-name">
 						<span class="participant-name-text">{{ participantDisplayName }}</span>
-						<span *ngIf="isLocalParticipant" class="local-indicator">
-							{{ 'PANEL.PARTICIPANTS.YOU' | translate }}
-						</span>
+						@if (isLocalParticipant) {
+							<span class="local-indicator">
+								{{ 'PANEL.PARTICIPANTS.YOU' | translate }}
+							</span>
+						}
 					</div>
 
 					<!-- Participant badges in separate container -->
@@ -41,33 +47,40 @@
 			@if (!_participant.hasEncryptionError) {
 				<div class="participant-action-buttons">
 					<!-- Mute/Unmute button for remote participants -->
-					<button
-						mat-icon-button
-						id="mute-btn"
-						*ngIf="!isLocalParticipant && showMuteButton"
-						[class.warn-btn]="_participant?.isMutedForcibly"
-						(click)="toggleMuteForcibly()"
-						[disabled]="!_participant"
-						[disableRipple]="true"
-						[attr.aria-label]="
-							_participant?.isMutedForcibly
-								? ('PANEL.PARTICIPANTS.UNMUTE' | translate) + ' ' + participantDisplayName
-								: ('PANEL.PARTICIPANTS.MUTE' | translate) + ' ' + participantDisplayName
-						"
-						[matTooltip]="
-							_participant?.isMutedForcibly
-								? ('PANEL.PARTICIPANTS.UNMUTE' | translate)
-								: ('PANEL.PARTICIPANTS.MUTE' | translate)
-						"
-					>
-						<mat-icon *ngIf="!_participant?.isMutedForcibly">volume_up</mat-icon>
-						<mat-icon *ngIf="_participant?.isMutedForcibly">volume_off</mat-icon>
-					</button>
+					@if (!isLocalParticipant && showMuteButton) {
+						<button
+							mat-icon-button
+							id="mute-btn"
+							[class.warn-btn]="_participant?.isMutedForcibly"
+							(click)="toggleMuteForcibly()"
+							[disabled]="!_participant"
+							[disableRipple]="true"
+							[attr.aria-label]="
+								_participant?.isMutedForcibly
+									? ('PANEL.PARTICIPANTS.UNMUTE' | translate) + ' ' + participantDisplayName
+									: ('PANEL.PARTICIPANTS.MUTE' | translate) + ' ' + participantDisplayName
+							"
+							[matTooltip]="
+								_participant?.isMutedForcibly
+									? ('PANEL.PARTICIPANTS.UNMUTE' | translate)
+									: ('PANEL.PARTICIPANTS.MUTE' | translate)
+							"
+						>
+							@if (!_participant?.isMutedForcibly) {
+								<mat-icon>volume_up</mat-icon>
+							}
+							@if (_participant?.isMutedForcibly) {
+								<mat-icon>volume_off</mat-icon>
+							}
+						</button>
+					}
 
 					<!-- External item elements with improved structure -->
-					<div class="external-elements" *ngIf="hasExternalElements">
-						<ng-container *ngTemplateOutlet="participantPanelItemElementsTemplate"></ng-container>
-					</div>
+					@if (hasExternalElements) {
+						<div class="external-elements">
+							<ng-container *ngTemplateOutlet="participantPanelItemElementsTemplate"></ng-container>
+						</div>
+					}
 				</div>
 			}
 		</div>

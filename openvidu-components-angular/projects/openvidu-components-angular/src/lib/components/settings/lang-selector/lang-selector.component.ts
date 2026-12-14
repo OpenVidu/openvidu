@@ -1,4 +1,4 @@
-import { Component, OnInit, Output, ViewChild, EventEmitter, Input, OnDestroy } from '@angular/core';
+import { Component, OnInit, Output, ViewChild, EventEmitter, Input, OnDestroy, ChangeDetectionStrategy } from '@angular/core';
 import { MatMenuTrigger } from '@angular/material/menu';
 import { MatSelect } from '@angular/material/select';
 import { StorageService } from '../../../services/storage/storage.service';
@@ -13,6 +13,7 @@ import { Subscription } from 'rxjs';
 	selector: 'ov-lang-selector',
 	templateUrl: './lang-selector.component.html',
 	styleUrls: ['./lang-selector.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class LangSelectorComponent implements OnInit, OnDestroy {

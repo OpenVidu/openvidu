@@ -297,7 +297,7 @@ describe('OpenVidu Components ATTRIBUTE participant panels directives', () => {
 		// Get tabs opened
 		const tabs = await browser.getAllWindowHandles();
 		// Focus on the last tab
-		browser.switchTo().window(tabs[1]);
+		await browser.switchTo().window(tabs[1]);
 
 		await utils.clickOn('#apply-btn');
 

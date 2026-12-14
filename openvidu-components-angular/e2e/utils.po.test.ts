@@ -320,7 +320,7 @@ export class OpenViduComponentsPO {
 		try {
 			const stream = await this.waitForElement(streamSelector);
 			const classes = await stream.getAttribute('class');
-			return classes.includes('OV_big');
+			return classes?.includes('OV_big') ?? false;
 		} catch (error) {
 			return false;
 		}

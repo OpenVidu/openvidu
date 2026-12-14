@@ -1,4 +1,14 @@
-import { Component, ContentChild, EventEmitter, Output, TemplateRef, computed, inject, input } from '@angular/core';
+import {
+	Component,
+	ContentChild,
+	EventEmitter,
+	Output,
+	TemplateRef,
+	computed,
+	inject,
+	input,
+	ChangeDetectionStrategy
+} from '@angular/core';
 import { RecordingStatus } from '../../../models/recording.model';
 import { BroadcastingStatus } from '../../../models/broadcasting.model';
 import { ToolbarAdditionalButtonsPosition } from '../../../models/toolbar.model';
@@ -12,6 +22,7 @@ import { ToolbarMoreOptionsAdditionalMenuItemsDirective } from '../../../directi
 	selector: 'ov-toolbar-media-buttons',
 	templateUrl: './toolbar-media-buttons.component.html',
 	styleUrl: './toolbar-media-buttons.component.scss',
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class ToolbarMediaButtonsComponent {

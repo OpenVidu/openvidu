@@ -1,4 +1,4 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy } from '@angular/core';
 import {
 	BroadcastingStartRequestedEvent,
 	BroadcastingStopRequestedEvent,
@@ -20,6 +20,7 @@ import { monkeyPatchMediaDevices } from '../utils/media-devices';
 	selector: 'app-call',
 	templateUrl: './call.component.html',
 	styleUrls: ['./call.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class CallComponent implements OnInit {

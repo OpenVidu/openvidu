@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, OnInit, Output } from '@angular/core';
+import { Component, EventEmitter, Input, OnInit, Output, ChangeDetectionStrategy } from '@angular/core';
 import { ParticipantService } from '../../../services/participant/participant.service';
 import { OpenViduService } from '../../../services/openvidu/openvidu.service';
 import { StorageService } from '../../../services/storage/storage.service';
@@ -10,6 +10,7 @@ import { StorageService } from '../../../services/storage/storage.service';
 	selector: 'ov-participant-name-input',
 	templateUrl: './participant-name-input.component.html',
 	styleUrls: ['./participant-name-input.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class ParticipantNameInputComponent implements OnInit {

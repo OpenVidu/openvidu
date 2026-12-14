@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, ChangeDetectionStrategy } from '@angular/core';
 import { OpenViduThemeService } from '../../../services/theme/theme.service';
 import { OpenViduThemeMode } from '../../../models/theme.model';
 
@@ -39,6 +39,7 @@ import { OpenViduThemeMode } from '../../../models/theme.model';
 			</mat-menu>
 		</div>
 	`,
+	changeDetection: ChangeDetectionStrategy.Eager,
 	styleUrl: './theme-selector.component.scss'
 })
 export class ThemeSelectorComponent {

@@ -1,4 +1,4 @@
-import { Component, EventEmitter, OnInit, Output } from '@angular/core';
+import { Component, EventEmitter, OnInit, Output, ChangeDetectionStrategy } from '@angular/core';
 import { Validators, FormGroup, FormBuilder } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import { ActionService } from '../../services/action/action.service';
@@ -8,6 +8,7 @@ import { OpenViduComponentsConfigService } from '../../services/config/directive
 	selector: 'ov-admin-login',
 	templateUrl: './admin-login.component.html',
 	styleUrls: ['./admin-login.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class AdminLoginComponent implements OnInit {

@@ -1,11 +1,12 @@
-import { Component, OnInit } from '@angular/core';
+import { Component, OnInit, ChangeDetectionStrategy } from '@angular/core';
 import { RecordingDeleteRequestedEvent, RecordingInfo } from 'openvidu-components-angular';
-import { RestService } from 'src/app/services/rest.service';
+import { RestService } from '../../services/rest.service';
 
 @Component({
 	selector: 'app-admin-dashboard',
 	templateUrl: './admin-dashboard.component.html',
 	styleUrls: ['./admin-dashboard.component.scss'],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class AdminDashboardComponent implements OnInit {

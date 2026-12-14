@@ -7,7 +7,8 @@ import {
 	OnDestroy,
 	Output,
 	TemplateRef,
-	ViewChild
+	ViewChild,
+	ChangeDetectionStrategy
 } from '@angular/core';
 import { Room } from 'livekit-client';
 import { Subject, filter, skip, take, takeUntil } from 'rxjs';
@@ -84,6 +85,7 @@ import { OpenViduThemeService } from '../../services/theme/theme.service';
 			// transition(':leave', [style({ opacity: 1 }), animate('50ms ease-in', style({ opacity: 0.9 }))])
 		])
 	],
+	changeDetection: ChangeDetectionStrategy.Eager,
 	standalone: false
 })
 export class VideoconferenceComponent implements OnDestroy, AfterViewInit {
@@ -904,10 +906,16 @@ export class VideoconferenceComponent implements OnDestroy, AfterViewInit {
 			assignIfChanged('ovLayoutAdditionalElementsTemplate', this.templateConfig.layoutAdditionalElementsTemplate);
 		}
 		if (this.templateConfig.settingsPanelGeneralAdditionalElementsTemplate) {
-			assignIfChanged('ovSettingsPanelGeneralAdditionalElementsTemplate', this.templateConfig.settingsPanelGeneralAdditionalElementsTemplate);
+			assignIfChanged(
+				'ovSettingsPanelGeneralAdditionalElementsTemplate',
+				this.templateConfig.settingsPanelGeneralAdditionalElementsTemplate
+			);
 		}
 		if (this.templateConfig.toolbarMoreOptionsAdditionalMenuItemsTemplate) {
-			assignIfChanged('ovToolbarMoreOptionsAdditionalMenuItemsTemplate', this.templateConfig.toolbarMoreOptionsAdditionalMenuItemsTemplate);
+			assignIfChanged(
+				'ovToolbarMoreOptionsAdditionalMenuItemsTemplate',
+				this.templateConfig.toolbarMoreOptionsAdditionalMenuItemsTemplate
+			);
 		}
 	}
 
