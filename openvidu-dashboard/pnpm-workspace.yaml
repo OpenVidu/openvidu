@@ -45,7 +45,7 @@ catalog:
   express-rate-limit: 8.7.5
   globals: 17.15.0
   inversify: 8.3.1
-  jose: 6.3.0
+  jose: 6.3.1
   jsdom: 31.0.1
   mongodb: 7.10.0
   ng-packagr: 22.3.0
@@ -60,7 +60,7 @@ catalog:
   typescript-eslint: 8.75.0
   vitest: 5.1.2
   winston: 3.19.0
-  write-excel-file: 4.1.8
+  write-excel-file: 4.1.9
   zod: 4.6.7
   zod-openapi: 6.0.3
 
