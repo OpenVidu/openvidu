@@ -322,7 +322,7 @@ describe("OpenVidu analytics reconciler", () => {
         // restarted without its data.
         const restartedAt = new Date();
         LocalDeployment.restartContainer("redis");
-        LocalDeployment.flushRedis();
+        await LocalDeployment.flushRedis();
         // A stale session of the live room: while LiveKit lists no room and the room still receives statistics, the
         // listing is not trusted and the session is kept.
         const ghostSid = await seedStaleParticipant(template, "redis-ghost");

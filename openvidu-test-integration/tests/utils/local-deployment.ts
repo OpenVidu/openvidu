@@ -1,3 +1,4 @@
+import { execSync } from "child_process";
 import { mkdirSync } from "fs";
 import { join } from "path";
 import { execCommand, sleep } from "./helper";
@@ -84,11 +85,32 @@ export class LocalDeployment {
 
     /**
      * Empties Redis, as a Redis restarted without its persisted data: LiveKit's room listing is gone while the rooms
-     * keep running on the server.
+     * keep running on the server. Called right after `docker restart redis`, which returns before Redis listens: it
+     * first refuses connections, then answers LOADING while it replays its append-only file. So this waits, polling
+     * every 0.2 s, until Redis answers PING, and flushes it at once.
      */
-    static flushRedis() {
+    static async flushRedis(timeoutSeconds = 30) {
         console.log("Flushing Redis...");
-        execCommand("docker exec redis redis-cli --no-auth-warning -a redispassword FLUSHALL");
+        const redisCli = "docker exec redis redis-cli --no-auth-warning -a redispassword";
+        const start = Date.now();
+
+        while (LocalDeployment.quietCommand(`${redisCli} PING`) !== "PONG") {
+            if (Date.now() - start > timeoutSeconds * 1000) {
+                throw new Error(`Redis did not answer PING within ${timeoutSeconds} s`);
+            }
+            await sleep(0.2);
+        }
+        console.log(`Redis answers PING after ${Date.now() - start} ms`);
+        execCommand(`${redisCli} FLUSHALL`);
+    }
+
+    /** The output of a command, or undefined when it fails, without logging the failure. */
+    private static quietCommand(command: string): string | undefined {
+        try {
+            return execSync(command, { stdio: "pipe" }).toString().trim();
+        } catch {
+            return undefined;
+        }
     }
 
     static restartContainer(containerName: string) {
