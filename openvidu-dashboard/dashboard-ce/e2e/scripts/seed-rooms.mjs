@@ -227,7 +227,6 @@ export async function seedRooms(db, now = new Date()) {
 /** Two server nodes, one seen 5 s ago and one 50 s ago, and the global hourly rollup of the current hour. */
 async function seedWriter(db, now) {
 	const [alpha, beta] = contract('fixtures/nodes.json');
-	const hour = new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000);
 
 	await db.collection('nodes').deleteMany({});
 	await db.collection('nodes').insertMany([
@@ -235,20 +234,37 @@ async function seedWriter(db, now) {
 		{ ...beta, lastSeenAt: new Date(now.getTime() - 50_000) }
 	]);
 	await db.collection('analytics_hourly').deleteMany({});
-	await db.collection('analytics_hourly').insertOne({
-		_id: `global:${hour.toISOString().replace('.000Z', 'Z')}`,
-		scope: 'global',
-		bucket: hour,
-		rooms: { created: 3 },
-		participants: { joined: 12, minutes: 40 },
-		egress: { started: 1 },
-		ingress: { sessionsStarted: 1 }
-	});
+	await seedRollup(db, now);
+}
+
+/**
+ * The only rollup: the global hourly document of the hour of `now`, which the overview counts as today in UTC. Moved
+ * to the next hour once it comes, so that a suite running across midnight still finds it today.
+ */
+async function seedRollup(db, now) {
+	const hour = new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000);
+	const _id = `global:${hour.toISOString().replace('.000Z', 'Z')}`;
+	const rollups = db.collection('analytics_hourly');
+
+	await rollups.replaceOne(
+		{ _id },
+		{
+			scope: 'global',
+			bucket: hour,
+			rooms: { created: 3 },
+			participants: { joined: 12, minutes: 40 },
+			egress: { started: 1 },
+			ingress: { sessionsStarted: 1 }
+		},
+		{ upsert: true }
+	);
+	await rollups.deleteMany({ _id: { $ne: _id } });
 }
 
 /**
  * Moves the liveness signals of the seeded data to `now`, as a running writer would: node `alpha` seen 5 s ago and
- * `beta` 50 s ago, the active room with stats 10 s old and the stale room 100 s old.
+ * `beta` 50 s ago, the active room with stats 10 s old and the stale room 100 s old; and the seeded rollup to the hour
+ * of `now`.
  */
 export async function refreshLiveness(db, now = new Date()) {
 	const [alpha, beta] = contract('fixtures/nodes.json');
@@ -258,6 +274,7 @@ export async function refreshLiveness(db, now = new Date()) {
 	await db.collection('nodes').updateOne({ _id: beta._id }, { $set: { lastSeenAt: ago(50_000) } });
 	await db.collection('rooms').updateOne({ _id: ACTIVE_ROOM }, { $set: { lastStatsAt: ago(10_000) } });
 	await db.collection('rooms').updateOne({ _id: STALE_ROOM }, { $set: { lastStatsAt: ago(100_000) } });
+	await seedRollup(db, now);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
