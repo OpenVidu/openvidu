@@ -6525,6 +6525,11 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 
 		private static final Pattern SHOWINFO_PTS = Pattern.compile("Parsed_showinfo.*?pts_time:\\s*(-?[0-9.]+)");
 		private static final Pattern SILENCE = Pattern.compile("silence_(start|end): (-?[0-9.]+)");
+		// A beep is a tone of 100 ms whose peaks are at about -6 dB from start to end.
+		// A track that starts in the last ms of one has only its tail, which takes about
+		// 110 ms to fade to -30 dB but is over this level for less than 30 ms
+		private static final int BEEP_LEVEL_DB = -15;
+		private static final double MIN_BEEP_S = 0.07;
 
 		private void readVideo(FileTrack s) throws Exception {
 			// One luma row across the middle of every frame, BAR_ROW_WIDTH wide whatever
@@ -6766,12 +6771,13 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 
 		private void readAudio(FileTrack s) throws Exception {
 			Exec beeps = Exec.run(300, Ffmpeg.command("ffmpeg", "-nostdin", "-copyts", "-i", file.toString(), "-map",
-					"0:" + s.index, "-af", "silencedetect=n=-30dB:d=0.3", "-f", "null", "-"));
+					"0:" + s.index, "-af", "silencedetect=n=" + BEEP_LEVEL_DB + "dB:d=0.3", "-f", "null", "-"));
 			Assertions.assertEquals(0, beeps.exitCode, "ffmpeg could not read the audio: " + beeps.stderr);
 			// A beep is sound between a silence_end and the next silence_start. One cut
-			// short (the track resumed, after silence, in the middle of a beep) does not
-			// start at the beep's onset. A silence_end without a silence_start after it
-			// is the end of the file (silencedetect ends the trailing silence there)
+			// short (the track started, or resumed after silence, in the middle of a
+			// beep) does not start at the beep's onset. A silence_end without a
+			// silence_start after it is the end of the file (silencedetect ends the
+			// trailing silence there)
 			Matcher m = SILENCE.matcher(beeps.stderr);
 			Double soundFrom = null;
 			while (m.find()) {
@@ -6779,7 +6785,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 				if ("end".equals(m.group(1))) {
 					soundFrom = t;
 				} else if (soundFrom != null) {
-					if (t - soundFrom >= 0.07) {
+					if (t - soundFrom >= MIN_BEEP_S) {
 						s.markers.add(soundFrom);
 					}
 					soundFrom = null;
