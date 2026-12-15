@@ -469,11 +469,15 @@ function counters(
 		apiCalls: [],
 		traffic: new Map()
 	} as unknown as RoomBundle;
-	const rollups = new Rollups({
-		fiveMinute: options.rollups?.fiveMinute ?? false,
-		nodes: options.rollups?.nodes ?? false,
-		roomSums: options.rollups?.roomSums ?? false
-	});
+	// The closures make no API call, so no server answers one.
+	const rollups = new Rollups(
+		{
+			fiveMinute: options.rollups?.fiveMinute ?? false,
+			nodes: options.rollups?.nodes ?? false,
+			roomSums: options.rollups?.roomSums ?? false
+		},
+		[]
+	);
 
 	rollups.add(bundle, {
 		now: Number.POSITIVE_INFINITY,

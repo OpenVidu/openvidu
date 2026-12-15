@@ -393,7 +393,7 @@ export class LiveWriter {
 			docs.set(collection, new Map(of(cut).map((doc) => [String(doc._id), toStored(collection, doc)])));
 		}
 
-		const rollups = new Rollups(this.rollupOptions);
+		const rollups = new Rollups(this.rollupOptions, this.world.servers);
 		rollups.add(cut, { ...this.windows, now: at });
 
 		return {

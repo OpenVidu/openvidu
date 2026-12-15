@@ -10,6 +10,7 @@ import {
 	type RoomDoc,
 	type TrackDoc
 } from './model.js';
+import type { Server } from './generator.js';
 import { hashId } from './random.js';
 import {
 	layerStats,
@@ -959,6 +960,9 @@ export interface RollupOptions {
 
 export const BASE_ROLLUPS: RollupOptions = { fiveMinute: false, nodes: false, roomSums: false };
 
+/** A server of the deployment as the rollups see it: the API calls it answers count in its scopes, with its mark. */
+export type RollupServer = Pick<Server, 'nodeId' | 'mediaNode' | 'firstSeenAt' | 'end' | 'mediaStats'>;
+
 const FIVE_MINUTES = 300_000;
 
 type Update = (bucket: Bucket, daily: boolean) => void;
@@ -1032,13 +1036,16 @@ export class Rollups {
 	private mark: keyof MediaStatsMarks = 'reported';
 	private fiveMinuteFrom = Number.POSITIVE_INFINITY;
 
-	constructor(private readonly options: RollupOptions = BASE_ROLLUPS) {}
+	/** `servers`: the servers of the deployment, which answer the API calls of the rooms. */
+	constructor(
+		private readonly options: RollupOptions,
+		private readonly servers: readonly RollupServer[]
+	) {}
 
 	add(bundle: RoomBundle, windows: DeriveWindows): void {
 		const { room } = bundle;
 
-		this.scopes =
-			this.options.nodes && room.mediaNode !== undefined ? [GLOBAL, `node:${room.mediaNode}`] : [GLOBAL];
+		this.scopes = this.scopesOf(room.mediaNode);
 		this.mark = room.mediaStats === false ? 'missing' : 'reported';
 		this.fiveMinuteFrom = windows.fiveMinuteFrom;
 		this.span(this.activeRooms, room.mediaNode, room.createdAt, room.endedAt);
@@ -1078,21 +1085,6 @@ export class Rollups {
 			});
 		}
 
-		// API calls go to the scopes of the server that answered them, the room's.
-		for (const call of bundle.apiCalls) {
-			this.at(call.at, (b) => {
-				b.apiCalls ??= { total: 0, byMethod: {} };
-				b.apiCalls.total += 1;
-				inc(b.apiCalls.byMethod, call.method);
-
-				if (call.error) {
-					b.apiErrors ??= { total: 0, byMethod: {} };
-					b.apiErrors.total += 1;
-					inc(b.apiErrors.byMethod, call.method);
-				}
-			});
-		}
-
 		for (const s of bundle.subscriptions) {
 			this.at(s.subscribedAt, (b) => {
 				if (s.status === 'failed') {
@@ -1104,8 +1096,6 @@ export class Rollups {
 		}
 
 		// Egress and ingress are counted in the global scope only, as the writer does.
-		const roomScopes = this.scopes;
-
 		this.scopes = [GLOBAL];
 
 		for (const e of bundle.egresses) {
@@ -1149,7 +1139,30 @@ export class Rollups {
 			});
 		}
 
-		this.scopes = roomScopes;
+		// API calls go to the scopes of the server that answered them, with its mark: the room's while it runs, otherwise
+		// the first server of the deployment running at the call (an ingress may be created days before its room's
+		// server starts or deleted days after it stops). A call while no server runs is answered by none.
+		for (const call of bundle.apiCalls) {
+			const server = this.answering(room.nodeId, call.at.getTime());
+
+			if (server === undefined) {
+				continue;
+			}
+
+			this.scopes = this.scopesOf(server.mediaNode);
+			this.mark = server.mediaStats ? 'reported' : 'missing';
+			this.at(call.at, (b) => {
+				b.apiCalls ??= { total: 0, byMethod: {} };
+				b.apiCalls.total += 1;
+				inc(b.apiCalls.byMethod, call.method);
+
+				if (call.error) {
+					b.apiErrors ??= { total: 0, byMethod: {} };
+					b.apiErrors.total += 1;
+					inc(b.apiErrors.byMethod, call.method);
+				}
+			});
+		}
 	}
 
 	/**
@@ -1286,11 +1299,23 @@ export class Rollups {
 		});
 	}
 
+	/** The scopes of a media node label: the global one, and the label's with node rollups. */
+	private scopesOf(mediaNode: string | undefined): string[] {
+		return this.options.nodes && mediaNode !== undefined ? [GLOBAL, `node:${mediaNode}`] : [GLOBAL];
+	}
+
+	/** The server that answers an API call at `at`: the room's server while it runs, otherwise the first one running. */
+	private answering(nodeId: string, at: number): RollupServer | undefined {
+		const running = (server: RollupServer) =>
+			server.firstSeenAt <= at && (server.end === undefined || at < server.end.at);
+		const own = this.servers.find((server) => server.nodeId === nodeId);
+
+		return own !== undefined && running(own) ? own : this.servers.find(running);
+	}
+
 	/** Records an entity active from `start` until `end` (open without one) in the global and `mediaNode` scopes. */
 	private span(target: Map<string, Spans>, mediaNode: string | undefined, start: Date, end: Date | null): void {
-		const scopes = this.options.nodes && mediaNode !== undefined ? [GLOBAL, `node:${mediaNode}`] : [GLOBAL];
-
-		for (const scope of scopes) {
+		for (const scope of this.scopesOf(mediaNode)) {
 			let spans = target.get(scope);
 
 			if (spans === undefined) {

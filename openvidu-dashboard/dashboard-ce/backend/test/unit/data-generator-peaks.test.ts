@@ -99,7 +99,7 @@ function partsOf(doc: object | undefined): { egress: Part; ingress: Part } {
 
 describe('data generator peaks', () => {
 	it('keeps the most rooms and sessions active at any minute of each bucket', () => {
-		const rollups = new Rollups({ fiveMinute: true, nodes: false, roomSums: true });
+		const rollups = new Rollups({ fiveMinute: true, nodes: false, roomSums: true }, []);
 
 		rollups.add(room('RM_a', at('10:00:00'), at('10:20:00')), windows);
 		rollups.add(room('RM_b', at('10:10:00'), at('10:30:00')), windows);
@@ -119,7 +119,7 @@ describe('data generator peaks', () => {
 	});
 
 	it('samples egress and ingress sessions into the global documents only', () => {
-		const rollups = new Rollups({ fiveMinute: true, nodes: true, roomSums: true });
+		const rollups = new Rollups({ fiveMinute: true, nodes: true, roomSums: true }, []);
 
 		rollups.add(
 			withEgressAndIngress(
@@ -149,7 +149,7 @@ describe('data generator peaks', () => {
 	});
 
 	it('writes the global documents of idle buckets with the peaks only', () => {
-		const rollups = new Rollups({ fiveMinute: true, nodes: false, roomSums: true });
+		const rollups = new Rollups({ fiveMinute: true, nodes: false, roomSums: true }, []);
 
 		rollups.add(room('RM_a', at('10:00:00'), at('10:20:00')), windows);
 		rollups.samplePeaks(windows, at('00:00:00').getTime(), new Map());
@@ -178,7 +178,7 @@ describe('data generator peaks', () => {
 	});
 
 	it('samples a media node while it holds an active entity or is alive', () => {
-		const rollups = new Rollups({ fiveMinute: false, nodes: true, roomSums: true });
+		const rollups = new Rollups({ fiveMinute: false, nodes: true, roomSums: true }, []);
 
 		rollups.add(room('RM_a', at('10:00:00'), at('10:20:00'), 'mn-a'), windows);
 		rollups.samplePeaks(

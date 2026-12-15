@@ -149,9 +149,12 @@ What it writes (`analytics_5min` stays empty without `--five-minute-rollups`):
   `rooms.byTopology`, `rooms.recorded` and `rooms.bySize`; `--five-minute-rollups`
   adds `analytics_5min` (lifecycle counters, the `participants.connected` gauge, bytes and quality per five minutes)
   inside the 5-minute rollup window. `analytics_daily` gets no TTL index: daily rollups are kept forever.
-  The hourly and daily documents of the room's scopes also count the server API calls of its application
-  (`apiCalls`, `apiErrors`, total and by `<Service>_<Method>`): room creations and deletions, egress starts and stops,
-  ingress creations and deletions, participant removals, track mutes and participant listings, 1 % of them failed.
+  The hourly and daily documents also count the server API calls of each room's application (`apiCalls`,
+  `apiErrors`, total and by `<Service>_<Method>`): room creations and deletions, egress starts and stops, ingress
+  creations and deletions, participant removals, track mutes and participant listings, 1 % of them failed. A call
+  counts in the scopes of the server that answers it, with that server's media statistics mark: the room's server
+  while it runs, otherwise (an ingress created days before its room, or deleted days after it) the first server of
+  the deployment running at the call; a call while no server runs is not counted.
   `generate()` takes the same switches as `rollups: { fiveMinute, nodes, roomSums }` and `mediaNodes`.
   Every rollup gets `rooms.peakActive` and `participants.peakActive`, the most rooms and active STANDARD sessions
   at any minute of its bucket, as the server's aggregator samples them: every bucket of the range has a global

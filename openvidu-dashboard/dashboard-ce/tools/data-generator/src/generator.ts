@@ -470,7 +470,7 @@ export async function generate(db: Db, options: GenerateOptions): Promise<Genera
 	};
 	// The servers that run mediasoup measure media without padding, the reading's jitter and RTT.
 	const engines = new Map(servers.map((server) => [server.nodeId, server.rtcEngine]));
-	const rollups = new Rollups(options.rollups ?? BASE_ROLLUPS);
+	const rollups = new Rollups(options.rollups ?? BASE_ROLLUPS, servers);
 	const writer = new BatchWriter(db);
 	const started = performance.now();
 	const progressEvery = Math.max(1, Math.floor(plans.length / 20));

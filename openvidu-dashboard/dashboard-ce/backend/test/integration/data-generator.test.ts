@@ -1581,6 +1581,7 @@ describe.skipIf(mongoUri === '')('data generator', () => {
 
 		afterAll(async () => {
 			await db().dropDatabase();
+			await client.db(`${dbName}_at`).dropDatabase();
 		});
 
 		it('Generated server versions', async () => {
@@ -1633,62 +1634,7 @@ describe.skipIf(mongoUri === '')('data generator', () => {
 		});
 
 		it('Generated rollups of nodes without media statistics', async () => {
-			const nodes = await db()
-				.collection<NodeDocument>('nodes')
-				.find()
-				.sort({ firstSeenAt: 1, _id: 1 })
-				.toArray();
-			const [first, second] = nodes.filter((node) => node.mediaNode === 'media-node-10-0-0-2');
-			const stoppedAt = first?.stoppedAt?.getTime() ?? 0;
-			const hourly = db().collection<HourlyRollupDocument>('analytics_hourly');
-			const counted = { 'rooms.created': { $exists: true } };
-			const rooms = await db().collection<RoomDocument>('rooms').find().toArray();
-
-			// A global bucket that counts the creation of a room of the first -2 server and of another has both marks.
-			const mixed = (await hourly.find({ ...counted, scope: 'global' }).toArray()).filter((doc) => {
-				const created = rooms.filter(
-					(room) => room.createdAt >= doc.bucket && room.createdAt.getTime() < doc.bucket.getTime() + HOUR
-				);
-
-				return (
-					created.some((room) => room.nodeId === first?._id) &&
-					created.some((room) => room.nodeId !== first?._id)
-				);
-			});
-
-			expect(mixed.length).toBeGreaterThan(0);
-
-			for (const doc of mixed) {
-				expect(doc.mediaStats, doc._id).toEqual({ reported: true, missing: true });
-			}
-
-			expect(
-				await hourly.countDocuments({ bucket: { $gte: new Date(stoppedAt) }, 'mediaStats.missing': true })
-			).toBe(0);
-
-			const scope = 'node:media-node-10-0-0-2';
-			const beforeStop = await hourly
-				.find({ ...counted, scope, bucket: { $lte: new Date(stoppedAt - HOUR) } })
-				.toArray();
-			const afterStart = await hourly
-				.find({ ...counted, scope, bucket: { $gte: second?.firstSeenAt ?? new Date() } })
-				.toArray();
-
-			expect(beforeStop.length).toBeGreaterThan(0);
-			expect(afterStart.length).toBeGreaterThan(0);
-			expect(
-				beforeStop.filter((doc) => doc.mediaStats?.missing !== true || doc.mediaStats.reported === true)
-			).toEqual([]);
-			expect(
-				afterStart.filter((doc) => doc.mediaStats?.reported !== true || doc.mediaStats.missing === true)
-			).toEqual([]);
-			expect(
-				await hourly.countDocuments({
-					...counted,
-					scope: { $nin: ['global', scope] },
-					$or: [{ 'mediaStats.missing': true }, { 'mediaStats.reported': { $ne: true } }]
-				})
-			).toBe(0);
+			expect(await mediaStatsMarkProblems(db())).toEqual([]);
 
 			for (const collection of ['analytics_5min', 'analytics_hourly', 'analytics_daily'] as const) {
 				expect(
@@ -1699,6 +1645,38 @@ describe.skipIf(mongoUri === '')('data generator', () => {
 				).toBe(0);
 			}
 		});
+
+		/**
+		 * The generation instant moves the rooms and the server timeline against the UTC hours. Generated at 23:48 UTC, a
+		 * room of the second `-2` server has an ingress created more than a day before it, while that server did not run
+		 * yet: that API call counts on a server running then, with its mark.
+		 */
+		it('Generated rollups of nodes without media statistics: generated at 23:48 UTC', async () => {
+			expect(
+				await mediaStatsMarkProblemsAt(client.db(`${dbName}_at`), Date.parse('2026-12-14T23:48:00Z'))
+			).toEqual([]);
+		});
+
+		it('Generated rollups of nodes without media statistics: generated at any time of day', async () => {
+			const midnight = Date.parse('2026-12-14T00:00:00Z');
+			const instants = [
+				...Array.from({ length: 48 }, (_, i) => midnight + i * 30 * MINUTE),
+				midnight + DAY - MINUTE,
+				midnight + DAY,
+				midnight + DAY + MINUTE
+			];
+			const problems: Record<string, string[]> = {};
+
+			for (const at of instants) {
+				const found = await mediaStatsMarkProblemsAt(client.db(`${dbName}_at`), at);
+
+				if (found.length > 0) {
+					problems[new Date(at).toISOString()] = found;
+				}
+			}
+
+			expect(problems).toEqual({});
+		}, 600_000);
 
 		it('Quality counters: participants, rooms and rollups count every track_stats document, sample by sample', async () => {
 			const stats = db().collection('track_stats');
@@ -1950,6 +1928,107 @@ describe.skipIf(mongoUri === '')('data generator', () => {
 		});
 	});
 });
+
+/**
+ * What contradicts the scenario "Generated rollups of nodes without media statistics" in a database generated with
+ * `mediaNodes` and `nodesWithoutMediaStats: 1`, as `<check>: <documents>` lines; none when it holds.
+ */
+async function mediaStatsMarkProblems(db: Db): Promise<string[]> {
+	const nodes = await db.collection<NodeDocument>('nodes').find().sort({ firstSeenAt: 1, _id: 1 }).toArray();
+	const [first, second] = nodes.filter((node) => node.mediaNode === 'media-node-10-0-0-2');
+	const stoppedAt = first?.stoppedAt?.getTime() ?? 0;
+	const hourly = db.collection<HourlyRollupDocument>('analytics_hourly');
+	const counted = { 'rooms.created': { $exists: true } };
+	const rooms = await db.collection<RoomDocument>('rooms').find().toArray();
+	const problems: string[] = [];
+	const check = (name: string, docs: readonly { _id: string }[]) => {
+		if (docs.length > 0) {
+			problems.push(`${name}: ${docs.map((doc) => doc._id).join(', ')}`);
+		}
+	};
+
+	// A global bucket that counts the creation of a room of the first -2 server and of another has both marks.
+	const mixed = (await hourly.find({ ...counted, scope: 'global' }).toArray()).filter((doc) => {
+		const created = rooms.filter(
+			(room) => room.createdAt >= doc.bucket && room.createdAt.getTime() < doc.bucket.getTime() + HOUR
+		);
+
+		return created.some((room) => room.nodeId === first?._id) && created.some((room) => room.nodeId !== first?._id);
+	});
+
+	if (mixed.length === 0) {
+		problems.push('no global bucket counts rooms of the first -2 server and of another');
+	}
+
+	check(
+		'mixed global buckets without both marks',
+		mixed.filter((doc) => doc.mediaStats?.reported !== true || doc.mediaStats.missing !== true)
+	);
+	// The rooms open at the stop end at it: the bucket that starts at the stop counts them.
+	check(
+		'missing after the stop',
+		await hourly.find({ bucket: { $gt: new Date(stoppedAt) }, 'mediaStats.missing': true }).toArray()
+	);
+
+	const scope = 'node:media-node-10-0-0-2';
+	const beforeStop = await hourly.find({ ...counted, scope, bucket: { $lte: new Date(stoppedAt - HOUR) } }).toArray();
+	const afterStart = await hourly
+		.find({ ...counted, scope, bucket: { $gte: second?.firstSeenAt ?? new Date() } })
+		.toArray();
+
+	if (beforeStop.length === 0 || afterStart.length === 0) {
+		problems.push(
+			`-2 buckets with counters: ${String(beforeStop.length)} before the stop, ${String(afterStart.length)} after the start`
+		);
+	}
+
+	check(
+		'-2 buckets before the stop not only missing',
+		beforeStop.filter((doc) => doc.mediaStats?.missing !== true || doc.mediaStats.reported === true)
+	);
+	check(
+		'-2 buckets after the start not only reported',
+		afterStart.filter((doc) => doc.mediaStats?.reported !== true || doc.mediaStats.missing === true)
+	);
+	check(
+		'other node buckets not only reported',
+		await hourly
+			.find({
+				...counted,
+				scope: { $nin: ['global', scope] },
+				$or: [{ 'mediaStats.missing': true }, { 'mediaStats.reported': { $ne: true } }]
+			})
+			.toArray()
+	);
+
+	return problems;
+}
+
+/**
+ * The problems of `mediaStatsMarkProblems()` in `db` generated at `at` as the "generated stats" database is, without
+ * the events and stats, which the rollups do not read. The collections are emptied and kept for the next generation:
+ * creating and dropping a database per instant exhausts the memory of the shared test MongoDB.
+ */
+async function mediaStatsMarkProblemsAt(db: Db, at: number): Promise<string[]> {
+	for (const name of COLLECTION_NAMES) {
+		await db.collection(name).deleteMany({});
+	}
+
+	await generate(db, {
+		scenario: 'S',
+		days: 2,
+		now: at,
+		statsMode: 'track',
+		seed: 3,
+		retentionDays: { events: 0, stats: 0, tracks: 7, entities: 90 },
+		timeseries: false,
+		rollups: { fiveMinute: false, nodes: true, roomSums: false },
+		mediaNodes: true,
+		nodesWithoutMediaStats: 1
+	});
+
+	return mediaStatsMarkProblems(db);
+}
 
 /** The range of a database generated over `days` ending at `end`, with its middle and three quarters, as the generator floors them. */
 function rangeOf(end: number, days: number): { windowStart: number; middle: number; quarter: number } {
