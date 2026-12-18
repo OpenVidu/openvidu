@@ -1,0 +1,268 @@
+// Dependencies of the master branch of OpenVidu/openvidu: which ones are updated, and how.
+//
+// The central dependency automation of OpenVidu runs Renovate with this file. The Renovate and
+// Dependabot apps of GitHub do not read it. Every dependency has one of these types, in
+// `dependencyDashboardCategory`:
+//
+//   1 production    ends inside an artifact that OpenVidu ships: the openvidu-dashboard image,
+//                   the openvidu-components-angular library, and the local Meet deployment of
+//                   openvidu-deployment. New versions are merged on their own when the tests pass
+//   2 manual        new versions are only reported: a person starts the update. None here,
+//                   although a new minor of React Native also waits for a person (its rule)
+//   3 development   everything else: the testapp, the E2E and integration tests and their
+//                   Android and iOS apps, and the tools that build and test. Updated like type 1
+//
+// Major versions are only reported, whatever the type. A dependency that matches no rule has
+// no type, and the automation reports it.
+//
+// Not updated here: the openvidu-livekit submodule, which the release moves; the images of
+// OpenVidu itself in the compose files (`main`), which the release sets; and the versions inside
+// the install scripts and the cloud templates of openvidu-deployment, which the automation
+// cannot read yet. Versions shared with other repositories (Node.js, Alpine, Ubuntu, Redis,
+// MongoDB, MinIO, BusyBox, safe-chain) are only reported until the automation moves them in
+// every repository at once.
+//
+// The last rule that matches a dependency wins.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  customManagers: [
+    {
+      customType: "regex",
+      description: "safe-chain, which checks the npm packages that the build of the Dashboard CE image installs",
+      managerFilePatterns: ["/^openvidu-dashboard/dashboard-ce/docker/Dockerfile$/"],
+      matchStrings: ["ARG SAFE_CHAIN_VERSION=(?<currentValue>\\S+)"],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "AikidoSec/safe-chain",
+    },
+    {
+      customType: "regex",
+      description: "The Chrome of the openvidu-components-angular E2E tests",
+      managerFilePatterns: ["/^\\.github/workflows/openvidu-components-angular-tests\\.yml$/"],
+      matchStrings: ["CHROME_IMAGE: (?<depName>selenium/standalone-chrome):(?<currentValue>\\S+)"],
+      datasourceTemplate: "docker",
+    },
+  ],
+
+  // The Go publisher's livekit/protocol and pion/webrtc follow server-sdk-go: go mod tidy raises
+  // them to what it requires.
+  postUpdateOptions: ["gomodTidy"],
+
+  packageRules: [
+    // --- Type 3 ---------------------------------------------------------------------------
+    {
+      description: "The testapp, the E2E and integration tests, and their apps, publishers and images",
+      matchFileNames: [
+        "openvidu-testapp/**",
+        "openvidu-test-e2e/**",
+        "openvidu-test-browsers/**",
+        "openvidu-test-integration/**",
+      ],
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      description: "Tools to build and test",
+      matchDepTypes: ["devDependencies"],
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      description: "GitHub Actions, the versions of Node.js and Java in the workflows, and the Chrome of the components E2E",
+      matchFileNames: [".github/workflows/**"],
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      description: "Our own actions do not wait the days that a new version of others waits",
+      matchDepNames: ["OpenVidu/actions"],
+      minimumReleaseAge: null,
+    },
+    {
+      // A library of the backend or the frontend that is added to the catalog must be added to
+      // the type 1 list below.
+      description: "Dashboard CE: the pnpm catalog, pnpm, the Node.js of its CI, the Dockerfile syntax and safe-chain",
+      matchFileNames: [
+        "openvidu-dashboard/pnpm-workspace.yaml",
+        "openvidu-dashboard/package.json",
+        "openvidu-dashboard/.node-version",
+      ],
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      description: "The Dockerfile syntax and safe-chain: they build the Dashboard CE image, and do not end in it",
+      matchDepNames: ["docker/dockerfile", "AikidoSec/safe-chain"],
+      dependencyDashboardCategory: "3 development",
+    },
+
+    // --- Type 1 ---------------------------------------------------------------------------
+    {
+      description: "Dashboard CE: the libraries of the backend and the frontend, in the pnpm catalog",
+      matchFileNames: ["openvidu-dashboard/pnpm-workspace.yaml"],
+      matchDepNames: [
+        // Backend (and the data generator, which shares mongodb)
+        "@date-fns/tz",
+        "cookie-parser",
+        "date-fns",
+        "express",
+        "express-rate-limit",
+        "inversify",
+        "jose",
+        "mongodb",
+        "winston",
+        "zod",
+        "zod-openapi",
+        // Frontend
+        "@angular/cdk",
+        "@angular/common",
+        "@angular/compiler",
+        "@angular/core",
+        "@angular/forms",
+        "@angular/material",
+        "@angular/material-date-fns-adapter",
+        "@angular/platform-browser",
+        "@angular/router",
+        "@fontsource-variable/inter",
+        "@fontsource-variable/jetbrains-mono",
+        // A dev dependency, but its icons are compiled into the sprite of the frontend
+        "@material-symbols/svg-400",
+        "echarts",
+        "ngx-echarts",
+        "rxjs",
+        "tslib",
+        "write-excel-file",
+      ],
+      dependencyDashboardCategory: "1 production",
+    },
+    {
+      description: "The Node.js image of the openvidu-dashboard image",
+      matchManagers: ["dockerfile"],
+      matchFileNames: ["openvidu-dashboard/dashboard-ce/docker/Dockerfile"],
+      matchDepNames: ["node"],
+      dependencyDashboardCategory: "1 production",
+    },
+    {
+      // The library's own package.json, in projects/, holds the ranges of whoever installs it.
+      description: "openvidu-components-angular: the libraries it is compiled and tested against",
+      matchFileNames: ["openvidu-components-angular/package.json"],
+      matchDepTypes: ["dependencies"],
+      dependencyDashboardCategory: "1 production",
+    },
+    {
+      description: "The images of the local Meet deployment of openvidu-deployment",
+      matchManagers: ["docker-compose"],
+      matchFileNames: ["openvidu-deployment/**"],
+      dependencyDashboardCategory: "1 production",
+    },
+
+    // --- Exceptions to the rules above ----------------------------------------------------
+    {
+      // Of the publishers' own dependencies, only the SDK packages (and tokio, the Rust
+      // publisher's only other one) are updated.
+      description: "The server SDK publishers: the LiveKit SDKs and the images they run in, nothing else",
+      matchFileNames: ["openvidu-test-e2e/src/test/resources/go-publisher/go.mod"],
+      matchDepNames: ["!github.com/livekit/server-sdk-go/v2"],
+      enabled: false,
+    },
+    {
+      // A React Native release (0.x) usually changes the Android files of its template, which
+      // react-native-app/android copies, and the RN_NDK, CMAKE and RN_API arguments of the
+      // Android image with them: a person applies that diff
+      // (https://react-native-community.github.io/upgrade-helper/) with the update.
+      description: "React Native and the packages released with it: a new minor waits for a person",
+      matchFileNames: ["openvidu-test-e2e/src/test/resources/react-native-app/package.json"],
+      matchDepNames: ["react-native", "react", "@react-native/**", "@react-native-community/cli*"],
+      matchUpdateTypes: ["minor"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      // Without it, Renovate offers only the newest version, the minor that waits for a person.
+      description: "React Native: a patch of the current minor is offered apart from the next minor",
+      matchFileNames: ["openvidu-test-e2e/src/test/resources/react-native-app/package.json"],
+      matchDepNames: ["react-native", "react", "@react-native/**", "@react-native-community/cli*"],
+      separateMinorPatch: true,
+    },
+
+    // --- Versions -------------------------------------------------------------------------
+    {
+      // Chrome's milestone is read as the minor, so that a new Chrome, every four weeks, is not
+      // a major version. Tags like 158.0-20261201 are left aside.
+      description: "Tags of selenium/standalone-chrome: 158.0",
+      matchDepNames: ["selenium/standalone-chrome"],
+      versioning: "regex:^(?<minor>\\d+)\\.(?<patch>\\d+)$",
+    },
+    {
+      description: "Ubuntu LTS releases only",
+      matchDatasources: ["docker"],
+      matchDepNames: ["ubuntu"],
+      versioning: "ubuntu",
+    },
+    {
+      description: ".NET LTS releases only (even majors)",
+      matchDepNames: ["mcr.microsoft.com/dotnet/sdk"],
+      allowedVersions: "/^\\d*[02468]\\./",
+    },
+
+    // --- Not updated here -----------------------------------------------------------------
+    {
+      description: "The ranges of the libraries, which whoever installs them resolves",
+      matchFileNames: ["openvidu-components-angular/projects/**"],
+      enabled: false,
+    },
+    {
+      description: "openvidu-test-browsers, which openvidu-test-e2e takes from this checkout",
+      matchDepNames: ["io.openvidu:openvidu-test-browsers"],
+      enabled: false,
+    },
+    {
+      description: "Images of OpenVidu itself in the compose files: the release sets their tags",
+      matchDepNames: ["docker.io/openvidu/openvidu-*", "docker.io/openvidu/egress", "docker.io/openvidu/ingress"],
+      enabled: false,
+    },
+    {
+      // The Gradle wrappers and plugins of the Flutter and React Native apps come from their
+      // templates, and move with a Flutter or React Native release.
+      description: "The Android projects of the Flutter and React Native apps",
+      matchFileNames: [
+        "openvidu-test-e2e/src/test/resources/flutter-app/android/**",
+        "openvidu-test-e2e/src/test/resources/react-native-app/android/**",
+      ],
+      enabled: false,
+    },
+    {
+      // The FLUTTER argument of the Android image sets the Flutter, and Dart, that build the app.
+      description: "The Dart SDK constraint of the Flutter app",
+      matchManagers: ["pub"],
+      matchDepNames: ["dart"],
+      enabled: false,
+    },
+    {
+      description: "Minimum versions: engines, the go directive and the Terraform constraints of the Google Cloud templates",
+      matchDepTypes: ["engines", "golang", "required_version", "required_provider", "provider"],
+      enabled: false,
+    },
+    {
+      description: "The Azure API versions of the Bicep templates, changed by hand",
+      matchManagers: ["bicep"],
+      enabled: false,
+    },
+    {
+      description: "Labels of the GitHub runners, changed by hand",
+      matchDepTypes: ["github-runner"],
+      enabled: false,
+    },
+
+    // Nothing to configure: majors are only reported. These are known not to work yet.
+    //
+    //   typescript 7            until Angular (testapp, components, Dashboard), ts-jest
+    //                           (integration tests: ">=4.3 <7") and typescript-eslint accept it
+    //   jasmine-core 7 and      testapp: jasmine 7 freezes its Env, which zone.js's test patch
+    //   @types/jasmine 7        writes to; until zone.js supports it, or the tests run zoneless
+    //   @types/node             until the project runs on that major of Node.js
+    //   node (images)           once it is LTS and the toolchain declares it in its engines,
+    //                           together with the .node-version of the Dashboard
+    //   io.appium:java-client   when a major of the Appium server of the Android image needs it
+    //
+    // Moved by hand: the API, CMDLINE_TOOLS, GECKODRIVER, FLUTTER, RN_NDK, CMAKE, RN_API,
+    // FLUTTER_PLUGINS_API and AGP_BUILD_TOOLS arguments of the Android image (Chrome and Firefox
+    // for Android are the latest at build time), and the browsers of the E2E tests, which take
+    // the latest Chrome, Firefox and Edge by default.
+  ],
+}
