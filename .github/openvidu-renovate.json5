@@ -1,0 +1,151 @@
+// Dependencies of the v2compatibility branch of OpenVidu/openvidu: which ones are updated, and how.
+//
+// The central dependency automation of OpenVidu runs Renovate with this file. The Renovate and
+// Dependabot apps of GitHub do not read it. Every dependency has one of these types, in
+// `dependencyDashboardCategory`:
+//
+//   1 production    ends inside an artifact that OpenVidu ships: the three clients published
+//                   from this branch, openvidu-node-client-v2compatibility (npm),
+//                   openvidu-java-client-v2compatibility (Maven Central) and
+//                   openvidu-angular-v2compatibility (npm) with its webcomponent
+//   2 manual        new versions are only reported: a person starts the update. None here
+//   3 development   everything else. New versions are merged on their own when the tests pass
+//
+// This branch is the OpenVidu 2 code base, kept for the clients of OpenVidu 2 applications.
+// Only those three clients are updated, and the first rule leaves everything else out:
+// openvidu-testapp, openvidu-test-e2e, openvidu-test-browsers and the workflows that run them
+// stay as they are. The test of
+// an update is .github/workflows/v2compatibility-clients-build.yml, which builds the three
+// clients as their releases do.
+//
+// Major versions are only reported, whatever the type. A dependency that matches no rule has
+// no type, and the automation reports it.
+//
+// The last rule that matches a dependency wins.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  packageRules: [
+    // --- Left out: what is not one of the three clients ---------------------------------
+    {
+      description: "Everything, unless a rule below brings it back",
+      matchPackageNames: ["*"],
+      enabled: false,
+    },
+
+    // --- Type 1 ---------------------------------------------------------------------------
+    {
+      description: "The libraries of openvidu-node-client-v2compatibility",
+      matchManagers: ["npm"],
+      matchFileNames: ["openvidu-node-client/package.json"],
+      matchDepTypes: ["dependencies"],
+      enabled: true,
+      dependencyDashboardCategory: "1 production",
+    },
+    {
+      description: "The libraries of openvidu-java-client-v2compatibility",
+      matchManagers: ["maven"],
+      matchFileNames: ["openvidu-java-client/pom.xml"],
+      matchDepTypes: ["compile"],
+      enabled: true,
+      dependencyDashboardCategory: "1 production",
+    },
+    {
+      // The library is compiled against them, and the webcomponent bundles them. Its own
+      // package.json, in projects/openvidu-angular, only holds the ranges of whoever installs it.
+      description: "The libraries of openvidu-angular-v2compatibility and its webcomponent",
+      matchManagers: ["npm"],
+      matchFileNames: ["openvidu-components-angular/package.json"],
+      matchDepTypes: ["dependencies"],
+      enabled: true,
+      dependencyDashboardCategory: "1 production",
+    },
+    {
+      description: "@angular/elements: a dev dependency, but the webcomponent bundles it",
+      matchManagers: ["npm"],
+      matchFileNames: ["openvidu-components-angular/package.json"],
+      matchDepNames: ["@angular/elements"],
+      enabled: true,
+      dependencyDashboardCategory: "1 production",
+    },
+
+    // --- Type 3 ---------------------------------------------------------------------------
+    {
+      description: "Tools to build openvidu-node-client-v2compatibility",
+      matchManagers: ["npm"],
+      matchFileNames: ["openvidu-node-client/package.json"],
+      matchDepTypes: ["devDependencies"],
+      enabled: true,
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      // Its other dev dependencies are the ones of its unit and E2E tests, which no workflow
+      // runs on this branch, so nothing would test an update of them.
+      description: "Tools to build openvidu-angular-v2compatibility and its webcomponent",
+      matchManagers: ["npm"],
+      matchFileNames: ["openvidu-components-angular/package.json"],
+      matchDepNames: [
+        "@angular-devkit/build-angular",
+        "@angular/cli",
+        "@angular/compiler",
+        "@angular/compiler-cli",
+        "ng-packagr",
+        "typescript",
+        "concat",
+      ],
+      enabled: true,
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      description: "The tests and the Maven plugins of the Java client",
+      matchManagers: ["maven"],
+      matchFileNames: ["openvidu-java-client/pom.xml"],
+      matchDepTypes: ["test", "build"],
+      enabled: true,
+      dependencyDashboardCategory: "3 development",
+    },
+    {
+      description: "The actions of the build of the clients",
+      matchManagers: ["github-actions"],
+      matchFileNames: [".github/workflows/v2compatibility-clients-build.yml"],
+      enabled: true,
+      dependencyDashboardCategory: "3 development",
+    },
+
+    // --- Exceptions to the rules above ----------------------------------------------------
+    {
+      description: "openvidu-browser-v2compatibility, which the release of the Angular client sets to the version it ships with",
+      matchDepNames: ["openvidu-browser-v2compatibility"],
+      enabled: false,
+    },
+    {
+      // Lift when openvidu-components-angular moves past Angular 17.
+      description: "TypeScript of openvidu-components-angular stays below 5.5: Angular 17.3 builds with \">=5.2 <5.5\"",
+      matchFileNames: ["openvidu-components-angular/package.json"],
+      matchDepNames: ["typescript"],
+      allowedVersions: "<5.5",
+    },
+    {
+      // Lift when openvidu-components-angular moves past Angular 17.
+      description: "zone.js of openvidu-components-angular stays on 0.14: @angular/core 17.3 takes \"~0.14.0\"",
+      matchFileNames: ["openvidu-components-angular/package.json"],
+      matchDepNames: ["zone.js"],
+      allowedVersions: "<0.15",
+    },
+
+    // --- How the npm projects are updated -------------------------------------------------
+    {
+      // Their releases build them with Node.js 22, whose npm 10 refuses some lock files that a
+      // newer npm writes (it found chokidar and readdirp missing from the one of
+      // openvidu-components-angular).
+      description: "The lock files are written with the npm of Node.js 22",
+      matchManagers: ["npm"],
+      constraints: { node: "^22", npm: "^10" },
+    },
+    {
+      description: "Labels of the GitHub runners, changed by hand",
+      matchDepTypes: ["github-runner"],
+      enabled: false,
+    },
+  ],
+}
