@@ -1,0 +1,76 @@
+name: v2compatibility clients build
+
+# Builds the three clients published from this branch, the way their releases build them:
+# openvidu-node-client-v2compatibility, openvidu-java-client-v2compatibility and
+# openvidu-angular-v2compatibility with its webcomponent. It is the check of the dependency
+# updates of this branch (.github/openvidu-renovate.json5).
+
+on:
+  push:
+    branches:
+      - v2compatibility
+    paths:
+      - "openvidu-node-client/**"
+      - "openvidu-java-client/**"
+      - "openvidu-components-angular/**"
+      - ".github/workflows/v2compatibility-clients-build.yml"
+  pull_request:
+    branches:
+      - v2compatibility
+    paths:
+      - "openvidu-node-client/**"
+      - "openvidu-java-client/**"
+      - "openvidu-components-angular/**"
+      - ".github/workflows/v2compatibility-clients-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2compatibility-clients-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-client:
+    name: openvidu-node-client-v2compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Build and pack
+        working-directory: openvidu-node-client
+        run: |
+          npm ci
+          npm run build
+          npm pack
+
+  java-client:
+    name: openvidu-java-client-v2compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "17"
+          distribution: "temurin"
+      - name: Build, test and package
+        working-directory: openvidu-java-client
+        run: mvn --batch-mode -DskipTests=false clean package
+
+  angular:
+    name: openvidu-angular-v2compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Build the library and the webcomponent
+        working-directory: openvidu-components-angular
+        run: |
+          npm ci
+          npm run lib:build
+          npm run webcomponent:build
