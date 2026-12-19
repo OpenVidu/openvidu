@@ -29,11 +29,15 @@
   customManagers: [
     {
       customType: "regex",
+      // The GitHub organization of safe-chain has an IP allow list that refuses the token of the
+      // central dependency automation of OpenVidu, so its versions are read from npm, which
+      // publishes each one after its GitHub release, the one the Dockerfile downloads.
       description: "safe-chain, which checks the npm packages that the build of the Dashboard CE image installs",
       managerFilePatterns: ["/^openvidu-dashboard/dashboard-ce/docker/Dockerfile$/"],
       matchStrings: ["ARG SAFE_CHAIN_VERSION=(?<currentValue>\\S+)"],
-      datasourceTemplate: "github-releases",
+      datasourceTemplate: "npm",
       depNameTemplate: "AikidoSec/safe-chain",
+      packageNameTemplate: "@aikidosec/safe-chain",
     },
     {
       customType: "regex",
@@ -193,6 +197,13 @@
       matchDatasources: ["docker"],
       matchDepNames: ["ubuntu"],
       versioning: "ubuntu",
+    },
+    {
+      // The date of the MinIO release, and the rebuild of OpenVidu. The year is read as the
+      // minor, so that a new year is not a major version.
+      description: "Tags of openvidu/minio: RELEASE.2026-12-07T00-10-36Z-r0",
+      matchDepNames: ["docker.io/openvidu/minio"],
+      versioning: "regex:^RELEASE\\.(?<minor>\\d{4})-(?<patch>\\d{2})-(?<build>\\d{2})T\\d{2}-\\d{2}-\\d{2}Z(-r(?<revision>\\d+))?$",
     },
     {
       description: ".NET LTS releases only (even majors)",
