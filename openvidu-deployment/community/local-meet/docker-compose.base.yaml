@@ -1,7 +1,7 @@
 services:
 
   generate-scripts:
-    image: alpine:3.25.0
+    image: alpine:3.25.1
     entrypoint: ["/bin/sh", "-c"]
     restart: "no"
     user: root
