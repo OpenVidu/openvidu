@@ -271,7 +271,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	// bandwidth it estimates allows it, which the network being fine again does not
 	// decide, and a recording can only have what the publisher sends: the top layer
 	// must be back in the recording if the browser sent it for this long without a
-	// pause while the network was fine (see CameraWatch). LiveKit's SFU forwards a
+	// pause while the network was fine (see TopLayerWatch). LiveKit's SFU forwards a
 	// layer that stopped once it got 10 s of it without a pause and then a keyframe
 	// (seen: 8 to 10 s after the browser sends it again)
 	private static final int TOP_LAYER_FORWARDED_S = 25;
@@ -1401,7 +1401,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		double troubleTo = secondsSince(active);
 		log.info("Bad network until {} s after the egress became active",
 				String.format(Locale.ROOT, "%.1f", troubleTo));
-		CameraWatch sent = watchCamera(alice, active, NETWORK_RECOVERY_S + NETWORK_HEALED_S, true);
+		TopLayerWatch sent = watchCamera(alice, active, NETWORK_RECOVERY_S + NETWORK_HEALED_S, true);
 
 		Recording recording = stopAndGetRecording(egressId);
 		recording.assertFinalized();
@@ -2306,9 +2306,12 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		double troubleTo = secondsSince(active);
 		log.info("PUBLISHER_LOSS with two video tracks from {} s to {} s after the egress became active",
 				String.format(Locale.ROOT, "%.1f", troubleFrom), String.format(Locale.ROOT, "%.1f", troubleTo));
-		Thread.sleep(20000);
+		TopLayerWatch cameraSent = new TopLayerWatch(alice, VideoSource.CAMERA, active);
+		TopLayerWatch screenSent = new TopLayerWatch(alice, VideoSource.SCREEN, active);
+		watchTopLayers(20, true, cameraSent, screenSent);
 		// both video tracks drop frames until a keyframe on their own: neither decodes
-		// into a corrupted picture, both come back at their size
+		// into a corrupted picture, both come back at their size if the browser sent
+		// their top layers again (see TopLayerWatch)
 		Recordings recordings = stopAndGetRecordings(egressId);
 		recordings.assertFiles("camera", "screen");
 		Recording camera = recordings.camera();
@@ -2319,14 +2322,14 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		camera.assertAudioContinuous();
 		camera.assertNoTinyVideoFrames();
 		camera.assertDefaults("camera", "microphone");
-		camera.named("camera").assertReachesSizeAfter(CAMERA_WIDTH, CAMERA_HEIGHT, troubleTo);
+		camera.named("camera").assertTopLayerBack(troubleTo, cameraSent);
 		Recording screen = recordings.screen();
 		screen.assertFinalized();
 		screen.assertTracks("video:vp8");
 		screen.assertDecodesWithoutErrors();
 		screen.assertPicturesIntact();
 		screen.assertNoTinyVideoFrames();
-		screen.named("screen_share").assertReachesSizeAfter(SCREEN_WIDTH, SCREEN_HEIGHT, troubleTo);
+		screen.named("screen_share").assertTopLayerBack(troubleTo, screenSent);
 	}
 
 	@Test
@@ -4289,7 +4292,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	 * video without holes, every frame and beep where the others put it, in sync,
 	 * with the A/V offset back to what it was before the trouble, and the top layer
 	 * forwarded again (after congestion, jitter and outages) if the publisher's
-	 * browser sent it again (see CameraWatch).
+	 * browser sent it again (see TopLayerWatch).
 	 *
 	 * An outage leaves holes in the video during it only, which shows again at
 	 * most OUTAGE_VIDEO_BACK_S after the network is back, while the audio goes on
@@ -4354,7 +4357,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		log.info("{} from {} s to {} s after the egress became active", trouble,
 				String.format(Locale.ROOT, "%.1f", troubleFrom), String.format(Locale.ROOT, "%.1f", troubleTo));
 		int recovery = trouble.outage() ? OUTAGE_RECOVERY_S : NETWORK_RECOVERY_S;
-		CameraWatch sent = watchCamera(alice, active, recovery + NETWORK_HEALED_S, trouble.topLayerBack());
+		TopLayerWatch sent = watchCamera(alice, active, recovery + NETWORK_HEALED_S, trouble.topLayerBack());
 
 		if (trouble.outage()) {
 			// whether the client resumed its session or left and joined again
@@ -4450,7 +4453,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	// Publishers (openvidu-testapp)
 	// ------------------------------------------------------------------------
 
-	/** A simulcast encoding of the publisher's camera, as its browser sends it. */
+	/** A simulcast encoding of a video track of the publisher, as its browser sends it. */
 	private record Encoding(String rid, boolean active) {
 		@Override
 		public String toString() {
@@ -4459,14 +4462,20 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	}
 
 	private static final String ENCODINGS_SCRIPT = "const done = arguments[arguments.length - 1];"
-			+ "const pub = [...window.room_%d.localParticipant.videoTrackPublications.values()][0];"
+			+ "const pub = [...window.room_%d.localParticipant.videoTrackPublications.values()]"
+			+ ".find(p => p.source === '%s');"
 			+ "done(pub.track.sender.getParameters().encodings.map(e => (e.rid || '-') + (e.active ? '+' : '-'))"
 			+ ".join(' '));";
 
 	/** The encodings of the publisher's camera, lowest layer first. */
 	private List<Encoding> encodings(Publisher p) {
+		return encodings(p, VideoSource.CAMERA);
+	}
+
+	/** The encodings of the publisher's first video track of that source, lowest layer first. */
+	private List<Encoding> encodings(Publisher p, VideoSource source) {
 		String result = String.valueOf(((JavascriptExecutor) p.user.getDriver())
-				.executeAsyncScript(String.format(ENCODINGS_SCRIPT, p.instance)));
+				.executeAsyncScript(String.format(ENCODINGS_SCRIPT, p.instance, source.source)));
 		List<String> order = List.of("q", "h", "f");
 		List<Encoding> encodings = new ArrayList<>();
 		for (String e : result.trim().split(" ")) {
@@ -4490,12 +4499,13 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		log.info("Camera of {}: {} ({})", p.identity, encodings, what);
 	}
 
-	// Every layer each camera of the publisher sends, as its browser reports it:
-	// cameras separated by " | ", layers as rid:WIDTHxHEIGHT@FPS(quality limitation
-	// reason), and the outgoing bitrate the browser estimates
-	private static final String CAMERAS_SENDING_SCRIPT = "const done = arguments[arguments.length - 1];"
+	// Every layer each video track of a source (camera, screen_share) of the
+	// publisher sends, as its browser reports it: tracks separated by " | ", layers
+	// as rid:WIDTHxHEIGHT@FPS(quality limitation reason), and the outgoing bitrate
+	// the browser estimates
+	private static final String VIDEOS_SENDING_SCRIPT = "const done = arguments[arguments.length - 1];"
 			+ "const pubs = [...window.room_%d.localParticipant.videoTrackPublications.values()]"
-			+ ".filter(p => p.source === 'camera' && p.track && p.track.sender);"
+			+ ".filter(p => p.source === '%s' && p.track && p.track.sender);"
 			+ "Promise.all(pubs.map(p => p.track.sender.getStats().then(stats => {"
 			+ "  const layers = []; let out = '';"
 			+ "  stats.forEach(s => {"
@@ -4534,8 +4544,12 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	}
 
 	private String camerasSending(Publisher p) {
+		return videosSending(p, VideoSource.CAMERA);
+	}
+
+	private String videosSending(Publisher p, VideoSource source) {
 		return String.valueOf(((JavascriptExecutor) p.user.getDriver())
-				.executeAsyncScript(String.format(CAMERAS_SENDING_SCRIPT, p.instance)));
+				.executeAsyncScript(String.format(VIDEOS_SENDING_SCRIPT, p.instance, source.source)));
 	}
 
 	private static boolean camerasSend(String sending, int cameras, int width) {
@@ -4557,21 +4571,41 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		return true;
 	}
 
+	/** A synthetic video of a publisher: its source in livekit-client and the size of its top layer. */
+	private enum VideoSource {
+		CAMERA("camera", "camera", CAMERA_WIDTH, CAMERA_HEIGHT),
+		SCREEN("screen_share", "screen share", SCREEN_WIDTH, SCREEN_HEIGHT);
+
+		final String source;
+		final String name;
+		final int width;
+		final int height;
+
+		VideoSource(String source, String name, int width, int height) {
+			this.source = source;
+			this.name = name;
+			this.width = width;
+			this.height = height;
+		}
+	}
+
 	/**
-	 * What the browser of a publisher sent of its camera while its recording
-	 * recovered from network trouble, in seconds since the egress became active. A
-	 * recording can only have what the publisher sends, and after trouble on its
-	 * uplink a browser sends its top layer again when the bandwidth it estimates
-	 * allows it: the network being fine again does not decide it. So the checks
-	 * that need the top layer back are made when the browser sent it for
-	 * TOP_LAYER_FORWARDED_S without a pause, time enough for the SFU to forward it
-	 * again, and then the recording must have it. When the browser did not, the
-	 * check cannot be made, which the log says ("NOT CHECKED"), unless the SFU is
-	 * what keeps the layer from being sent: dynacast must not pause the top layer
-	 * of a camera that an egress records, and that fails the test.
+	 * What the browser of a publisher sent of its camera, or of its screen share,
+	 * while its recording recovered from network trouble, in seconds since the
+	 * egress became active. A recording can only have what the publisher sends, and
+	 * after trouble on its uplink a browser sends the top layer of a video again
+	 * when the bandwidth it estimates allows it: the network being fine again does
+	 * not decide it. So the checks that need the top layer back are made when the
+	 * browser sent it for TOP_LAYER_FORWARDED_S without a pause, time enough for
+	 * the SFU to forward it again, and then the recording must have it. When the
+	 * browser did not, the check cannot be made, which the log says ("NOT
+	 * CHECKED"), unless the SFU is what keeps the layer from being sent: dynacast
+	 * must not pause the top layer of a video that an egress records, and that
+	 * fails the test.
 	 */
-	private final class CameraWatch {
+	private final class TopLayerWatch {
 		private final Publisher publisher;
+		private final VideoSource video;
 		private final long active;
 		private double from = Double.NaN;
 		private double to;
@@ -4585,19 +4619,20 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		// was still subscribed
 		private boolean topPaused;
 
-		CameraWatch(Publisher publisher, long active) {
+		TopLayerWatch(Publisher publisher, VideoSource video, long active) {
 			this.publisher = publisher;
+			this.video = video;
 			this.active = active;
 		}
 
 		void sample() {
 			String sending;
 			try {
-				sending = camerasSending(publisher);
+				sending = videosSending(publisher, video);
 			} catch (WebDriverException e) {
 				sending = "error: " + e.getMessage();
 			}
-			boolean top = camerasSend(sending, 1, CAMERA_WIDTH);
+			boolean top = camerasSend(sending, 1, video.width);
 			to = secondsSince(active);
 			boolean first = Double.isNaN(from);
 			if (first) {
@@ -4606,7 +4641,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 			// the first sample, and whenever the browser starts or stops sending the
 			// layer
 			if (first || top == Double.isNaN(runFrom)) {
-				log.info("Camera of {} {} s after the egress became active: {}", publisher.identity,
+				log.info("The {} of {} {} s after the egress became active: {}", video.name, publisher.identity,
 						String.format(Locale.ROOT, "%.1f", to), sending);
 			}
 			if (!top) {
@@ -4632,23 +4667,24 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		void end() {
 			if (!topLayerSent()) {
 				try {
-					List<Encoding> encodings = encodings(publisher);
+					List<Encoding> encodings = encodings(publisher, video);
 					topPaused = !encodings.isEmpty() && !encodings.get(encodings.size() - 1).active();
 					last += ", encodings " + encodings;
 				} catch (WebDriverException e) {
 					last += ", encodings unknown (" + e.getMessage() + ")";
 				}
 			}
+			log.info("While its recording recovered, {}", this);
 		}
 
 		/**
 		 * Whether the check can be made, saying so in the log when it cannot. Fails if
-		 * the browser did not send its top layer because the SFU had it paused.
+		 * the browser did not send the top layer because the SFU had it paused.
 		 */
 		boolean topLayerSent(String check) {
 			if (!topLayerSent()) {
-				Assertions.assertFalse(topPaused, "The SFU must not keep the top layer of a camera paused (dynacast)"
-						+ " while an egress records it: " + this);
+				Assertions.assertFalse(topPaused, "The SFU must not keep the top layer of a " + video.name
+						+ " paused (dynacast) while an egress records it: " + this);
 				log.warn("NOT CHECKED on this machine: {}, since {}: a recording can only have what the publisher"
 						+ " sends", check, this);
 			}
@@ -4659,13 +4695,13 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		public String toString() {
 			String watched = String.format(Locale.ROOT, "from %.1f s to %.1f s", from, to);
 			if (topLayerSent()) {
-				return String.format(Locale.ROOT, "the browser of %s, watched %s, sent a layer %d wide for %.0f s"
-						+ " without a pause from %.1f s on", publisher.identity, watched, CAMERA_WIDTH, longest,
-						longestFrom);
+				return String.format(Locale.ROOT, "the browser of %s, watched %s, sent a layer %d wide of its %s for"
+						+ " %.0f s without a pause from %.1f s on", publisher.identity, watched, video.width,
+						video.name, longest, longestFrom);
 			}
-			return String.format(Locale.ROOT, "the browser of %s, watched %s, never sent a layer %d wide for %d s"
-					+ " without a pause (%.0f s at most; at the end: %s)", publisher.identity, watched, CAMERA_WIDTH,
-					TOP_LAYER_FORWARDED_S, longest, last);
+			return String.format(Locale.ROOT, "the browser of %s, watched %s, never sent a layer %d wide of its %s"
+					+ " for %d s without a pause (%.0f s at most; at the end: %s)", publisher.identity, watched,
+					video.width, video.name, TOP_LAYER_FORWARDED_S, longest, last);
 		}
 	}
 
@@ -4675,18 +4711,30 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	 * waitForTopLayer, up to TOP_LAYER_EXTRA_WAIT_S longer while the browser has not
 	 * sent its top layer for TOP_LAYER_FORWARDED_S without a pause.
 	 */
-	private CameraWatch watchCamera(Publisher p, long active, int seconds, boolean waitForTopLayer) throws Exception {
-		CameraWatch watch = new CameraWatch(p, active);
+	private TopLayerWatch watchCamera(Publisher p, long active, int seconds, boolean waitForTopLayer)
+			throws Exception {
+		TopLayerWatch watch = new TopLayerWatch(p, VideoSource.CAMERA, active);
+		watchTopLayers(seconds, waitForTopLayer, watch);
+		return watch;
+	}
+
+	/** The same wait for several videos: the extra time lasts while any of them lacks its top layer. */
+	private void watchTopLayers(int seconds, boolean waitForTopLayer, TopLayerWatch... watches) throws Exception {
 		long until = System.currentTimeMillis() + seconds * 1000L;
 		long atMost = until + (waitForTopLayer ? TOP_LAYER_EXTRA_WAIT_S * 1000L : 0);
-		while (System.currentTimeMillis() < until || (!watch.topLayerSent() && System.currentTimeMillis() < atMost)) {
-			watch.sample();
-			long end = watch.topLayerSent() ? until : atMost;
+		boolean sent = false;
+		while (System.currentTimeMillis() < until || (!sent && System.currentTimeMillis() < atMost)) {
+			sent = true;
+			for (TopLayerWatch watch : watches) {
+				watch.sample();
+				sent &= watch.topLayerSent();
+			}
+			long end = sent ? until : atMost;
 			Thread.sleep(Math.max(0, Math.min(2000, end - System.currentTimeMillis())));
 		}
-		watch.end();
-		log.info("While its recording recovered, {}", watch);
-		return watch;
+		for (TopLayerWatch watch : watches) {
+			watch.end();
+		}
 	}
 
 	private static String uniqueRoom(String name) {
@@ -6052,25 +6100,19 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 					+ formatSizeRuns());
 		}
 
-		/** The track shows width x height at some point after seconds into the file. */
-		void assertReachesSizeAfter(int width, int height, double seconds) {
-			Assertions.assertTrue(frameSizes.stream().anyMatch(f -> f[0] >= seconds && f[1] == width && f[2] == height),
-					String.format(Locale.ROOT, "Video track %d should get back to %dx%d after %.1f s: %s", index, width,
-							height, seconds, formatSizeRuns()));
-		}
-
 		/**
-		 * The track, a camera, shows its top layer again after network trouble that
-		 * ended seconds into the file, if the browser sent it again for long enough
-		 * (see CameraWatch).
+		 * The track, the video that was watched, shows its top layer again after
+		 * network trouble that ended seconds into the file, if the browser sent it
+		 * again for long enough (see TopLayerWatch).
 		 */
-		void assertTopLayerBack(double seconds, CameraWatch sent) {
-			if (sent.topLayerSent("the top layer of the camera back in the recording")) {
+		void assertTopLayerBack(double seconds, TopLayerWatch sent) {
+			int width = sent.video.width;
+			int height = sent.video.height;
+			if (sent.topLayerSent("the top layer of the " + sent.video.name + " back in the recording")) {
 				Assertions.assertTrue(
-						frameSizes.stream()
-								.anyMatch(f -> f[0] >= seconds && f[1] == CAMERA_WIDTH && f[2] == CAMERA_HEIGHT),
+						frameSizes.stream().anyMatch(f -> f[0] >= seconds && f[1] == width && f[2] == height),
 						String.format(Locale.ROOT, "Video track %d should get back to %dx%d after %.1f s, since %s: %s",
-								index, CAMERA_WIDTH, CAMERA_HEIGHT, seconds, sent, formatSizeRuns()));
+								index, width, height, seconds, sent, formatSizeRuns()));
 			}
 		}
 
