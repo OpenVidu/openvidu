@@ -36,6 +36,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.Keys;
+import org.openqa.selenium.WebDriverException;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.interactions.Actions;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -266,6 +267,17 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	// to what LiveKit's SFU needs (a 205 ms correction, absorbed in 41 s) only once
 	// the rebuilds are gone.
 	private static final int OUTAGE_RECOVERY_S = 100;
+	// After trouble on its uplink a browser sends its top layer again when the
+	// bandwidth it estimates allows it, which the network being fine again does not
+	// decide, and a recording can only have what the publisher sends: the top layer
+	// must be back in the recording if the browser sent it for this long without a
+	// pause while the network was fine (see CameraWatch). LiveKit's SFU forwards a
+	// layer that stopped once it got 10 s of it without a pause and then a keyframe
+	// (seen: 8 to 10 s after the browser sends it again)
+	private static final int TOP_LAYER_FORWARDED_S = 25;
+	// How much longer than planned a test waits for a browser that has not sent its
+	// top layer for that long yet
+	private static final int TOP_LAYER_EXTRA_WAIT_S = 30;
 	// A poor uplink from the moment the participant joins, as a weak mobile
 	// connection has: some loss, jitter and little bandwidth at once, for
 	// BAD_NETWORK_S of the recording
@@ -1375,9 +1387,10 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		((JavascriptExecutor) bridged.getDriver()).executeScript(syncMediaScript);
 		String egressId;
 		long active;
+		Publisher alice;
 		try {
 			NetworkConditioner.applyOutboundNetem(getNetemContainerName(bridged), SFU_MEDIA_PORTS, BAD_NETWORK);
-			addPublisherInstance(bridged, room, "alice", "vp8", true, true, true);
+			alice = addPublisherInstance(bridged, room, "alice", "vp8", true, true, true);
 			egressId = startParticipantRecording(room, "alice", filepath(room, "alice", "mkv"));
 			waitUntilEgressStatus(egressId, "EGRESS_ACTIVE", 30);
 			active = System.currentTimeMillis();
@@ -1388,7 +1401,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		double troubleTo = secondsSince(active);
 		log.info("Bad network until {} s after the egress became active",
 				String.format(Locale.ROOT, "%.1f", troubleTo));
-		Thread.sleep((NETWORK_RECOVERY_S + NETWORK_HEALED_S) * 1000L);
+		CameraWatch sent = watchCamera(alice, active, NETWORK_RECOVERY_S + NETWORK_HEALED_S, true);
 
 		Recording recording = stopAndGetRecording(egressId);
 		recording.assertFinalized();
@@ -1399,7 +1412,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		recording.assertNoTinyVideoFrames();
 		recording.assertStartTogether();
 		recording.assertRecovered(null, new double[] { troubleTo + NETWORK_RECOVERY_S, Double.MAX_VALUE });
-		recording.video(0).assertReachesSizeAfter(CAMERA_WIDTH, CAMERA_HEIGHT, troubleTo);
+		recording.video(0).assertTopLayerBack(troubleTo, sent);
 	}
 
 	// ------------------------------------------------------------------------
@@ -4250,6 +4263,11 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		boolean outage() {
 			return this == PUBLISHER_SHORT_OUTAGE || this == PUBLISHER_LONG_OUTAGE;
 		}
+
+		/** Whether the recording must show the camera's top layer again after it. */
+		boolean topLayerBack() {
+			return this == PUBLISHER_CONGESTION || this == PUBLISHER_JITTER || outage();
+		}
 	}
 
 	/**
@@ -4270,7 +4288,8 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	 * (see Recording.assertRecovered): the
 	 * video without holes, every frame and beep where the others put it, in sync,
 	 * with the A/V offset back to what it was before the trouble, and the top layer
-	 * forwarded again (after congestion, jitter and outages).
+	 * forwarded again (after congestion, jitter and outages) if the publisher's
+	 * browser sent it again (see CameraWatch).
 	 *
 	 * An outage leaves holes in the video during it only, which shows again at
 	 * most OUTAGE_VIDEO_BACK_S after the network is back, while the audio goes on
@@ -4280,13 +4299,14 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	private void networkTrouble(Trouble trouble, String codec) throws Exception {
 		String room = uniqueRoom(trouble.name().toLowerCase(Locale.ROOT).replace('_', '-') + "-" + codec);
 		OpenViduTestappUser bridged = null;
+		Publisher alice;
 		if (trouble == Trouble.EGRESS_LOSS) {
 			NetworkConditioner.pullImages();
-			joinPublisher("chrome", room, "alice", codec, true, true, true);
+			alice = joinPublisher("chrome", room, "alice", codec, true, true, true);
 		} else {
 			bridged = setupNetemBrowserUser(prepareNetemBrowsers());
 			((JavascriptExecutor) bridged.getDriver()).executeScript(syncMediaScript);
-			addPublisherInstance(bridged, room, "alice", codec, true, true, true);
+			alice = addPublisherInstance(bridged, room, "alice", codec, true, true, true);
 		}
 		String since = Instant.now().minusSeconds(5).toString();
 		String egressId = startParticipantRecording(room, "alice", filepath(room, "alice", "mkv"));
@@ -4334,7 +4354,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		log.info("{} from {} s to {} s after the egress became active", trouble,
 				String.format(Locale.ROOT, "%.1f", troubleFrom), String.format(Locale.ROOT, "%.1f", troubleTo));
 		int recovery = trouble.outage() ? OUTAGE_RECOVERY_S : NETWORK_RECOVERY_S;
-		Thread.sleep((recovery + NETWORK_HEALED_S) * 1000L);
+		CameraWatch sent = watchCamera(alice, active, recovery + NETWORK_HEALED_S, trouble.topLayerBack());
 
 		if (trouble.outage()) {
 			// whether the client resumed its session or left and joined again
@@ -4375,10 +4395,12 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 					troubleFrom, troubleTo, FileTrack.format(lostFrames)));
 			break;
 		case PUBLISHER_CONGESTION:
-			recording.video(0).assertDropsAndRecovers(CAMERA_WIDTH, CAMERA_HEIGHT, 3);
+			if (sent.topLayerSent("the camera dropping to a lower layer and getting back to its top one")) {
+				recording.video(0).assertDropsAndRecovers(CAMERA_WIDTH, CAMERA_HEIGHT, 3);
+			}
 			break;
 		case PUBLISHER_JITTER:
-			recording.video(0).assertReachesSizeAfter(CAMERA_WIDTH, CAMERA_HEIGHT, troubleTo);
+			recording.video(0).assertTopLayerBack(troubleTo, sent);
 			break;
 		case PUBLISHER_SHORT_OUTAGE:
 		case PUBLISHER_LONG_OUTAGE:
@@ -4397,7 +4419,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 									+ " at most %d s after it (by %.1f s): it has %s",
 							trouble.seconds, troubleFrom, troubleTo, OUTAGE_VIDEO_BACK_S, videoBackBy,
 							FileTrack.format(holes)));
-			video.assertReachesSizeAfter(CAMERA_WIDTH, CAMERA_HEIGHT, troubleTo);
+			video.assertTopLayerBack(troubleTo, sent);
 			break;
 		default:
 			break;
@@ -4533,6 +4555,138 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * What the browser of a publisher sent of its camera while its recording
+	 * recovered from network trouble, in seconds since the egress became active. A
+	 * recording can only have what the publisher sends, and after trouble on its
+	 * uplink a browser sends its top layer again when the bandwidth it estimates
+	 * allows it: the network being fine again does not decide it. So the checks
+	 * that need the top layer back are made when the browser sent it for
+	 * TOP_LAYER_FORWARDED_S without a pause, time enough for the SFU to forward it
+	 * again, and then the recording must have it. When the browser did not, the
+	 * check cannot be made, which the log says ("NOT CHECKED"), unless the SFU is
+	 * what keeps the layer from being sent: dynacast must not pause the top layer
+	 * of a camera that an egress records, and that fails the test.
+	 */
+	private final class CameraWatch {
+		private final Publisher publisher;
+		private final long active;
+		private double from = Double.NaN;
+		private double to;
+		// the run of samples with the top layer that the last sample belongs to, and
+		// the longest one
+		private double runFrom = Double.NaN;
+		private double longestFrom = Double.NaN;
+		private double longest;
+		private String last = "";
+		// whether the top encoding was paused when the watch ended, while the egress
+		// was still subscribed
+		private boolean topPaused;
+
+		CameraWatch(Publisher publisher, long active) {
+			this.publisher = publisher;
+			this.active = active;
+		}
+
+		void sample() {
+			String sending;
+			try {
+				sending = camerasSending(publisher);
+			} catch (WebDriverException e) {
+				sending = "error: " + e.getMessage();
+			}
+			boolean top = camerasSend(sending, 1, CAMERA_WIDTH);
+			to = secondsSince(active);
+			boolean first = Double.isNaN(from);
+			if (first) {
+				from = to;
+			}
+			// the first sample, and whenever the browser starts or stops sending the
+			// layer
+			if (first || top == Double.isNaN(runFrom)) {
+				log.info("Camera of {} {} s after the egress became active: {}", publisher.identity,
+						String.format(Locale.ROOT, "%.1f", to), sending);
+			}
+			if (!top) {
+				runFrom = Double.NaN;
+			} else if (Double.isNaN(runFrom)) {
+				runFrom = to;
+			}
+			if (top && to - runFrom >= longest) {
+				longest = to - runFrom;
+				longestFrom = runFrom;
+			}
+			last = sending;
+		}
+
+		boolean topLayerSent() {
+			return longest >= TOP_LAYER_FORWARDED_S;
+		}
+
+		/**
+		 * Reads, while the egress is still subscribed, whether dynacast has the top
+		 * layer paused.
+		 */
+		void end() {
+			if (!topLayerSent()) {
+				try {
+					List<Encoding> encodings = encodings(publisher);
+					topPaused = !encodings.isEmpty() && !encodings.get(encodings.size() - 1).active();
+					last += ", encodings " + encodings;
+				} catch (WebDriverException e) {
+					last += ", encodings unknown (" + e.getMessage() + ")";
+				}
+			}
+		}
+
+		/**
+		 * Whether the check can be made, saying so in the log when it cannot. Fails if
+		 * the browser did not send its top layer because the SFU had it paused.
+		 */
+		boolean topLayerSent(String check) {
+			if (!topLayerSent()) {
+				Assertions.assertFalse(topPaused, "The SFU must not keep the top layer of a camera paused (dynacast)"
+						+ " while an egress records it: " + this);
+				log.warn("NOT CHECKED on this machine: {}, since {}: a recording can only have what the publisher"
+						+ " sends", check, this);
+			}
+			return topLayerSent();
+		}
+
+		@Override
+		public String toString() {
+			String watched = String.format(Locale.ROOT, "from %.1f s to %.1f s", from, to);
+			if (topLayerSent()) {
+				return String.format(Locale.ROOT, "the browser of %s, watched %s, sent a layer %d wide for %.0f s"
+						+ " without a pause from %.1f s on", publisher.identity, watched, CAMERA_WIDTH, longest,
+						longestFrom);
+			}
+			return String.format(Locale.ROOT, "the browser of %s, watched %s, never sent a layer %d wide for %d s"
+					+ " without a pause (%.0f s at most; at the end: %s)", publisher.identity, watched, CAMERA_WIDTH,
+					TOP_LAYER_FORWARDED_S, longest, last);
+		}
+	}
+
+	/**
+	 * Waits seconds, the time a recording is given to recover from network trouble,
+	 * watching what the publisher's browser sends of its camera. With
+	 * waitForTopLayer, up to TOP_LAYER_EXTRA_WAIT_S longer while the browser has not
+	 * sent its top layer for TOP_LAYER_FORWARDED_S without a pause.
+	 */
+	private CameraWatch watchCamera(Publisher p, long active, int seconds, boolean waitForTopLayer) throws Exception {
+		CameraWatch watch = new CameraWatch(p, active);
+		long until = System.currentTimeMillis() + seconds * 1000L;
+		long atMost = until + (waitForTopLayer ? TOP_LAYER_EXTRA_WAIT_S * 1000L : 0);
+		while (System.currentTimeMillis() < until || (!watch.topLayerSent() && System.currentTimeMillis() < atMost)) {
+			watch.sample();
+			long end = watch.topLayerSent() ? until : atMost;
+			Thread.sleep(Math.max(0, Math.min(2000, end - System.currentTimeMillis())));
+		}
+		watch.end();
+		log.info("While its recording recovered, {}", watch);
+		return watch;
 	}
 
 	private static String uniqueRoom(String name) {
@@ -5903,6 +6057,21 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 			Assertions.assertTrue(frameSizes.stream().anyMatch(f -> f[0] >= seconds && f[1] == width && f[2] == height),
 					String.format(Locale.ROOT, "Video track %d should get back to %dx%d after %.1f s: %s", index, width,
 							height, seconds, formatSizeRuns()));
+		}
+
+		/**
+		 * The track, a camera, shows its top layer again after network trouble that
+		 * ended seconds into the file, if the browser sent it again for long enough
+		 * (see CameraWatch).
+		 */
+		void assertTopLayerBack(double seconds, CameraWatch sent) {
+			if (sent.topLayerSent("the top layer of the camera back in the recording")) {
+				Assertions.assertTrue(
+						frameSizes.stream()
+								.anyMatch(f -> f[0] >= seconds && f[1] == CAMERA_WIDTH && f[2] == CAMERA_HEIGHT),
+						String.format(Locale.ROOT, "Video track %d should get back to %dx%d after %.1f s, since %s: %s",
+								index, CAMERA_WIDTH, CAMERA_HEIGHT, seconds, sent, formatSizeRuns()));
+			}
 		}
 
 		void assertMarkers(int min) {
