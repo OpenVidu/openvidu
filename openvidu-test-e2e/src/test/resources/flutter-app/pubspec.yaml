@@ -9,10 +9,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  material_ui: ^1.1.0
-  livekit_client: 2.14.0
+  material_ui: ^1.14.0
+  livekit_client: 2.16.0
   # The WebRTC plugin of livekit_client, at its version, to initialize it with software codecs
-  flutter_webrtc: any
+  flutter_webrtc: 1.8.0
 
 flutter:
   uses-material-design: true
