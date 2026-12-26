@@ -16,6 +16,9 @@ on:
         description: 'Commit SHA'
         required: false
         default: ''
+      openvidu-server-tag:
+        description: 'Tag of openvidu/openvidu-server in Docker Hub to test'
+        default: main
 
 env:
   NODE_VERSION: '26'
@@ -110,7 +113,10 @@ jobs:
             docker run --network=host -d -p 4444:4444 -e SE_VIDEO_READY_ENABLED=false ${{ env.CHROME_IMAGE }}
           fi
       - name: Run openvidu-local-deployment
-        uses: OpenVidu/actions/start-openvidu-local-deployment@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+        uses: OpenVidu/actions/start-openvidu-local-deployment@395c60b7a2ef1a706d8985964fc5e66485875b6f # OpenVidu/actions#71
+        with:
+          tags-openvidu-local-deployment: >-
+            {"openvidu": "${{ inputs.openvidu-server-tag || 'main' }}"}
       - name: Start OpenVidu Call backend
         uses: OpenVidu/actions/start-openvidu-call@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
       - name: Build and Serve openvidu-components-angular Testapp

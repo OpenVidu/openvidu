@@ -13,6 +13,10 @@ on:
       - "openvidu-test-integration/**"
       - ".github/workflows/openvidu-integration-tests.yml"
   workflow_dispatch:
+    inputs:
+      openvidu-server-tag:
+        description: "Tag of openvidu/openvidu-server in Docker Hub to test"
+        default: main
 
 jobs:
   integration-tests:
@@ -21,9 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Configure OpenVidu Local Deployment
-        uses: OpenVidu/actions/start-openvidu-local-deployment@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+        uses: OpenVidu/actions/start-openvidu-local-deployment@395c60b7a2ef1a706d8985964fc5e66485875b6f # OpenVidu/actions#71
         with:
           ref-openvidu-local-deployment: development
+          tags-openvidu-local-deployment: >-
+            {"openvidu": "${{ inputs.openvidu-server-tag || 'main' }}"}
           # Batches every second and a reconciler run every 10 s, instead of 10 s and 60 s.
           pre_startup_commands: |
             yq e -i '.openvidu.analytics.interval = "1s" | .openvidu.analytics.reconciler.interval = "10s"' livekit.yaml
