@@ -3,7 +3,7 @@
 #
 # Safari only exists on macOS and has no container image, so the job runs on a GitHub-hosted
 # macOS runner, with Safari on the runner itself. The deployment is the server alone, the nightly
-# image openvidu/openvidu-server-pro:main, in a Linux virtual machine that QEMU emulates:
+# image openvidu/openvidu-server-pro:main by default, in a Linux virtual machine that QEMU emulates:
 # .github/scripts/macos-e2e-deployment.sh starts it, and tells why it is so. That takes about
 # 10 minutes, so it is started in the background while the tests and the testapp are built.
 #
@@ -36,6 +36,9 @@ on:
           - mediasoup
           - pion
         default: mediasoup
+      openvidu-server-tag:
+        description: "Tag of openvidu/openvidu-server-pro in Docker Hub to test"
+        default: main
       test:
         description: "Tests to run (Maven -Dtest)"
         default: "OpenViduSafariE2eTest"
@@ -44,7 +47,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: openvidu-e2e-safari-tests-${{ github.event.pull_request.number || github.ref }}
+  # The runs started by hand do not cancel each other: each may test another server
+  group: openvidu-e2e-safari-tests-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -54,6 +58,7 @@ jobs:
     timeout-minutes: 60
     env:
       RTC_ENGINE: ${{ inputs.rtc-engine || 'mediasoup' }}
+      OPENVIDU_SERVER_TAG: ${{ inputs.openvidu-server-tag || 'main' }}
       TESTS: ${{ inputs.test || 'OpenViduSafariE2eTest' }}
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -115,6 +120,7 @@ jobs:
           # Colima, Homebrew and the Docker client only: no container writes here
           cat "$RUNNER_TEMP/deployment.log"
           [ "$(cat "$RUNNER_TEMP/deployment.exit" 2>/dev/null)" = 0 ]
+          cat "$RUNNER_TEMP/server-image.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run the Safari tests
         working-directory: openvidu-test-e2e
