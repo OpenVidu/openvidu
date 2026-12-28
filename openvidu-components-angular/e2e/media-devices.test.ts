@@ -1,8 +1,9 @@
-import { Builder, WebDriver } from 'selenium-webdriver';
+import { Builder, until, WebDriver } from 'selenium-webdriver';
 import { getBrowserOptionsWithoutDevices, TestAppConfig } from './selenium.conf';
 import { OpenViduComponentsPO } from './utils.po.test';
 
 const url = TestAppConfig.appUrl;
+const TIMEOUT = 10 * 1000;
 
 describe('Media Devices: Virtual Device Replacement and Permissions Handling', () => {
 	let browser: WebDriver;
@@ -14,6 +15,21 @@ describe('Media Devices: Virtual Device Replacement and Permissions Handling', (
 			.setChromeOptions(TestAppConfig.browserOptions)
 			.usingServer(TestAppConfig.seleniumAddress)
 			.build();
+	}
+
+	// Selects a camera and waits until it is the one captured. The <video> shows the output of the background
+	// processor (a generated track with a UUID label), so the label of the captured track is read from the
+	// value exposed by the media devices monkey patch.
+	async function selectCamera(label: string): Promise<void> {
+		// The dropdown is disabled until the previous change of camera ends
+		await browser.wait(until.elementIsEnabled(await utils.waitForElement('#video-dropdown')), TIMEOUT);
+		await utils.clickOn('#video-dropdown');
+		await utils.clickOn(`#option-${label}`);
+
+		const capturedCamera = () => browser.executeScript<string>('return window.lastCapturedVideoLabel;');
+		// On a timeout, the expectation shows which camera is captured
+		await browser.wait(async () => (await capturedCamera()) === label, TIMEOUT).catch(() => {});
+		expect(await capturedCamera()).toEqual(label);
 	}
 
 	beforeEach(async () => {
@@ -29,34 +45,13 @@ describe('Media Devices: Virtual Device Replacement and Permissions Handling', (
 	});
 
 	it('should allow selecting and replacing the video track with a custom virtual device in the prejoin page', async () => {
-		// In the prejoin the <video> shows the background processor output (a generated track with a UUID label),
-		// so the label of the captured track is read from the value exposed by the media devices monkey patch.
-		const script = 'return window.lastCapturedVideoLabel;';
-
 		await browser.get(`${url}&fakeDevices=true`);
 
-		let videoDevices = await utils.waitForElement('#video-dropdown');
-		await videoDevices.click();
-		let element = await utils.waitForElement('#option-custom_fake_video_1');
-		await element.click();
-		let videoLabel;
-		await browser.sleep(1000);
-		videoLabel = await browser.executeScript<string>(script);
-		expect(videoLabel).toEqual('custom_fake_video_1');
-
-		await videoDevices.click();
-		element = await utils.waitForElement('#option-fake_device_0');
-		await element.click();
-		await browser.sleep(1000);
-		videoLabel = await browser.executeScript<string>(script);
-		expect(videoLabel).toEqual('fake_device_0');
+		await selectCamera('custom_fake_video_1');
+		await selectCamera('fake_device_0');
 	});
 
 	it('should allow selecting and replacing the video track with a custom virtual device in the videoconference page', async () => {
-		// The camera <video> shows the background processor output (a generated track with a UUID label),
-		// so the label of the captured track is read from the value exposed by the media devices monkey patch.
-		const script = 'return window.lastCapturedVideoLabel;';
-
 		await browser.get(`${url}&prejoin=false&fakeDevices=true`);
 
 		await utils.checkSessionIsPresent();
@@ -67,20 +62,9 @@ describe('Media Devices: Virtual Device Replacement and Permissions Handling', (
 		await browser.sleep(500);
 		await utils.clickOn('#video-opt');
 		expect(await utils.isPresent('ov-video-devices-select')).toBeTrue();
-		let videoDevices = await utils.waitForElement('#video-dropdown');
-		await videoDevices.click();
-		let element = await utils.waitForElement('#option-custom_fake_video_1');
-		await element.click();
-		let videoLabel;
-		await browser.sleep(1000);
-		videoLabel = await browser.executeScript<string>(script);
-		expect(videoLabel).toEqual('custom_fake_video_1');
-		await videoDevices.click();
-		element = await utils.waitForElement('#option-fake_device_0');
-		await element.click();
-		await browser.sleep(1000);
-		videoLabel = await browser.executeScript<string>(script);
-		expect(videoLabel).toEqual('fake_device_0');
+
+		await selectCamera('custom_fake_video_1');
+		await selectCamera('fake_device_0');
 	});
 
 	it('should replace the screen track with a custom virtual device', async () => {
