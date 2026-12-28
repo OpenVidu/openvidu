@@ -76,7 +76,28 @@ export class OpenViduComponentsPO {
 
 	async clickOn(selector: string): Promise<void> {
 		const element = await this.waitForElement(selector);
+		await this.waitForMenuToOpen(element);
 		await element.click();
+	}
+
+	/**
+	 * If the element is an option of a Material menu, waits until the menu has finished opening.
+	 *
+	 * The panel of a menu has `pointer-events: none` during its opening animation. WebDriver checks that the
+	 * element can be clicked and then sends the mouse events: when the animation starts in between, the click
+	 * goes through the panel, so it selects nothing, and WebDriver reports no error.
+	 */
+	private async waitForMenuToOpen(element: WebElement): Promise<void> {
+		const isOpen = `
+			const panel = arguments[0].closest('.mat-mdc-menu-panel');
+			return !panel || (panel.getAnimations().length === 0 && !panel.classList.contains('mat-menu-panel-animating'));
+		`;
+		await this.browser.wait(
+			() => this.browser.executeScript<boolean>(isOpen, element),
+			this.TIMEOUT,
+			'Time out waiting for the menu to open',
+			50
+		);
 	}
 
 	async hoverOn(selector: string): Promise<void> {
