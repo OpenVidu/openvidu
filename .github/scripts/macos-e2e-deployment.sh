@@ -4,11 +4,11 @@
 # (openvidu-e2e-ios-tests.yml). It takes several minutes, so the workflows run it in the
 # background while the tests and the testapp are built, and wait for $RUNNER_TEMP/deployment.exit.
 #
-# The deployment is the server alone: one container of the nightly image
-# openvidu/openvidu-server-pro:main, with no Redis, proxy or database (a single node needs none
-# of them), with the RTC engine $RTC_ENGINE. So the tests cover the nightly image, never the code
-# of a pull request to the server. It runs in evaluation mode, which is enough for these tests: at
-# most 8 participants, and a Room is closed 5 minutes after it is created.
+# The deployment is the server alone: one container of openvidu/openvidu-server-pro with the tag
+# $OPENVIDU_SERVER_TAG (main, the nightly image, unless a run started by hand names another), with no
+# Redis, proxy or database (a single node needs none of them), with the RTC engine $RTC_ENGINE. It
+# runs in evaluation mode, which is enough for these tests: at most 8 participants, and a Room is
+# closed 5 minutes after it is created.
 #
 # The macOS runners have no Docker: Colima starts a Linux virtual machine. The arm64 runners
 # (the Safari tests) have no hardware virtualization, so QEMU emulates it in software, which
@@ -18,7 +18,8 @@
 #
 # Never print the logs of the deployment's containers: the repository is public.
 set -euo pipefail
-: "${RUNNER_TEMP:?}" "${RTC_ENGINE:?}"
+: "${RUNNER_TEMP:?}" "${RTC_ENGINE:?}" "${OPENVIDU_SERVER_TAG:?}"
+IMAGE=docker.io/openvidu/openvidu-server-pro:$OPENVIDU_SERVER_TAG
 
 if [ "$(uname -m)" = x86_64 ]; then
   # The Intel runner of the iOS tests (macos-15-intel) has hardware virtualization: Apple's
@@ -165,7 +166,13 @@ docker run -d --quiet --name openvidu --network host \
   -e OPENVIDU_DEPLOYMENT_TYPE=local -e OPENVIDU_ENVIRONMENT=on_premise \
   -e NODE_IP="$VM_IP" -e LIVEKIT_OPENVIDU_NODE_PRIVATE_IP="$VM_IP" \
   -e LIVEKIT_CONFIG="$(cat "$RUNNER_TEMP/livekit.yaml")" \
-  docker.io/openvidu/openvidu-server-pro:main
+  "$IMAGE"
+# Which server it is, for the summary of the run
+docker image inspect "$IMAGE" | jq -r --arg image "$IMAGE" '.[0]
+  | "OpenVidu server: `\($image)`, built on \(.Created[:16] | sub("T"; " ")) UTC"
+  + (.Config.Labels["org.opencontainers.image.revision"] | if . then " from commit `\(.)`" else "" end)
+  + (.Config.Labels["io.openvidu.mediasoup-worker"] | if . then ", mediasoup-worker `\(.)`" else "" end)
+  + "  \n`\(.RepoDigests[0])`"' > "$RUNNER_TEMP/server-image.md"
 # As root: on the Intel runner (macos-15-intel), macOS keeps every other process that the
 # runner starts out of the local network, where the virtual machine is (Local Network privacy:
 # "Could not connect to server" at once)
