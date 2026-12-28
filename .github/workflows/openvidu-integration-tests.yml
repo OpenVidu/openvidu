@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Configure OpenVidu Local Deployment
-        uses: OpenVidu/actions/start-openvidu-local-deployment@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+        uses: OpenVidu/actions/start-openvidu-local-deployment@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
         with:
           ref-openvidu-local-deployment: development
           # Batches every second and a reconciler run every 10 s, instead of 10 s and 60 s.
@@ -41,7 +41,7 @@ jobs:
         with:
           node-version: 26
       - name: Install safe-chain
-        uses: OpenVidu/actions/install-safe-chain@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+        uses: OpenVidu/actions/install-safe-chain@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
 
       - name: Install dependencies
         working-directory: ./openvidu/openvidu-test-integration
@@ -62,5 +62,5 @@ jobs:
           retention-days: 7
       - name: Cleanup
         if: always()
-        uses: OpenVidu/actions/cleanup@ab83f2051f75bfd39f9c89f397bccbb0ebe8aff1 # v1.0.28
+        uses: OpenVidu/actions/cleanup@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
 
