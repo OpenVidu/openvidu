@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       openvidu-server-tag:
-        description: "Tag of openvidu/openvidu-server in Docker Hub to test"
+        description: "Tag of openvidu/openvidu-server in Docker Hub to test, or of openvidudev/openvidu-server if it starts with test-"
         default: main
 
 jobs:

@@ -4,7 +4,7 @@
 # (openvidu-e2e-ios-tests.yml). It takes several minutes, so the workflows run it in the
 # background while the tests and the testapp are built, and wait for $RUNNER_TEMP/deployment.exit.
 #
-# The deployment is the server alone: one container of openvidu/openvidu-server-pro with the tag
+# The deployment is the server alone: one container of openvidu-server-pro with the tag
 # $OPENVIDU_SERVER_TAG (main, the nightly image, unless a run started by hand names another), with no
 # Redis, proxy or database (a single node needs none of them), with the RTC engine $RTC_ENGINE. It
 # runs in evaluation mode, which is enough for these tests: at most 8 participants, and a Room is
@@ -19,7 +19,9 @@
 # Never print the logs of the deployment's containers: the repository is public.
 set -euo pipefail
 : "${RUNNER_TEMP:?}" "${RTC_ENGINE:?}" "${OPENVIDU_SERVER_TAG:?}"
-IMAGE=docker.io/openvidu/openvidu-server-pro:$OPENVIDU_SERVER_TAG
+# The images that are only for tests have an account of their own in Docker Hub
+if [[ "$OPENVIDU_SERVER_TAG" == test-* ]]; then account=openvidudev; else account=openvidu; fi
+IMAGE=docker.io/$account/openvidu-server-pro:$OPENVIDU_SERVER_TAG
 
 if [ "$(uname -m)" = x86_64 ]; then
   # The Intel runner of the iOS tests (macos-15-intel) has hardware virtualization: Apple's

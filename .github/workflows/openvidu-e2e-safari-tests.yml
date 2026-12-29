@@ -37,7 +37,7 @@ on:
           - pion
         default: mediasoup
       openvidu-server-tag:
-        description: "Tag of openvidu/openvidu-server-pro in Docker Hub to test"
+        description: "Tag of openvidu/openvidu-server-pro in Docker Hub to test, or of openvidudev/openvidu-server-pro if it starts with test-"
         default: main
       test:
         description: "Tests to run (Maven -Dtest)"
