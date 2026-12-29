@@ -84,7 +84,7 @@ jobs:
           node-version: 26
 
       - name: Install safe-chain
-        uses: OpenVidu/actions/install-safe-chain@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
+        uses: OpenVidu/actions/install-safe-chain@1c24a66b446d908382f0b2f87c6c53c25040f869 # v1.0.31
 
       - name: Build and serve openvidu-testapp
         working-directory: openvidu-testapp
