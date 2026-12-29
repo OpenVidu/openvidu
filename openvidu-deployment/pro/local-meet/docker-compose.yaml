@@ -49,7 +49,7 @@ services:
         condition: service_completed_successfully
 
   minio:
-    image: docker.io/openvidu/minio:RELEASE.2026-12-14T00-10-59Z-r1
+    image: docker.io/openvidu/minio:RELEASE.2026-12-21T00-09-29Z-r0
     restart: unless-stopped
     ports:
       - 9000:9000
