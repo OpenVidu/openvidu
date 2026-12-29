@@ -38,7 +38,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install safe-chain
-        uses: OpenVidu/actions/install-safe-chain@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
+        uses: OpenVidu/actions/install-safe-chain@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
       - name: Commit URL
         run: echo https://github.com/OpenVidu/openvidu/commit/${{ inputs.commit_sha || github.sha }}
       - name: Send Dispatch Event
@@ -99,7 +99,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install safe-chain
-        uses: OpenVidu/actions/install-safe-chain@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
+        uses: OpenVidu/actions/install-safe-chain@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
       - name: Install wait-on package
         run: npm install -g wait-on
       # SE_VIDEO_READY_ENABLED=false: the Selenium images serve their video recorder's
@@ -113,18 +113,18 @@ jobs:
             docker run --network=host -d -p 4444:4444 -e SE_VIDEO_READY_ENABLED=false ${{ env.CHROME_IMAGE }}
           fi
       - name: Run openvidu-local-deployment
-        uses: OpenVidu/actions/start-openvidu-local-deployment@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
+        uses: OpenVidu/actions/start-openvidu-local-deployment@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
         with:
           tags-openvidu-local-deployment: >-
             {"openvidu": "${{ inputs.openvidu-server-tag || 'main' }}"}
       - name: Start OpenVidu Call backend
-        uses: OpenVidu/actions/start-openvidu-call@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
+        uses: OpenVidu/actions/start-openvidu-call@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
       - name: Build and Serve openvidu-components-angular Testapp
-        uses: OpenVidu/actions/start-openvidu-components-testapp@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
+        uses: OpenVidu/actions/start-openvidu-components-testapp@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
       - name: Run Tests
         env:
           LAUNCH_MODE: CI
         run: npm run ${{ matrix.script }} --prefix openvidu-components-angular
       - name: Cleanup
         if: always()
-        uses: OpenVidu/actions/cleanup@5ef3c4c1f5cf88f5c2d74835f105c2d8385063a4 # v1.0.29
+        uses: OpenVidu/actions/cleanup@008d2af430b7d6de880dc88fac5400adf2cbd9e3 # v1.0.30
