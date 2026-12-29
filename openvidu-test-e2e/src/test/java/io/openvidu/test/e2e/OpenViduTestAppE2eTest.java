@@ -7081,6 +7081,11 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		// any end-of-picture marker until its layer bookkeeping catches up: a freeze of
 		// about 3 seconds. The subscriber must instead keep playing and simply follow
 		// the publisher down to the new top layer.
+		//
+		// The time frozen is what tells, not the number of freezes: Chrome counts as one
+		// any gap 150 ms longer than the usual one between two frames, which the
+		// publisher re-capturing its video on a loaded machine can cause.
+		final double maxFrozenSeconds = 1.5;
 		OpenViduTestappUser user = setupBrowserAndConnectToOpenViduTestapp("chrome");
 		this.addOnlyPublisherVideo(user, false, false, true, "L3T3");
 		this.forceCodec(user, 0, "VP9");
@@ -7099,6 +7104,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		long freezesBefore = this.getLayerCounter(before, "freezeCount");
 		long framesDecodedBefore = this.getLayerCounter(before, "framesDecoded");
 		Assertions.assertTrue(freezesBefore >= 0, "freezeCount stat should be available");
+		Assertions.assertTrue(before.has("totalFreezesDuration"), "totalFreezesDuration stat should be available");
 		user.getDriver().findElement(By.cssSelector("#close-dialog-btn")).click();
 		Thread.sleep(300);
 
@@ -7115,14 +7121,13 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		long framesDecodedAfter = this.getLayerCounter(after, "framesDecoded");
 		user.getDriver().findElement(By.cssSelector("#close-dialog-btn")).click();
 		Thread.sleep(300);
-		log.info(
-				"[SVC] publisher dropped its top layer: subscriber reached 640 wide in {} ms, freezeCount {} -> {}, framesDecoded {} -> {}",
-				switchMillis, freezesBefore, freezesAfter, framesDecodedBefore, framesDecodedAfter);
-		Assertions.assertEquals(freezesBefore, freezesAfter,
-				"The subscriber's video froze while the publisher dropped its top spatial layer (freezeCount went from "
-						+ freezesBefore + " to " + freezesAfter + "; the new top layer was reached after "
-						+ switchMillis
-						+ " ms)");
+		final double frozenSeconds = this.freezesDuration(after) - this.freezesDuration(before);
+		final String summary = String.format(Locale.ROOT,
+				"subscriber reached 640 wide in %d ms, freezeCount %d -> %d (%.2f s frozen), framesDecoded %d -> %d",
+				switchMillis, freezesBefore, freezesAfter, frozenSeconds, framesDecodedBefore, framesDecodedAfter);
+		log.info("[SVC] publisher dropped its top layer: {}", summary);
+		Assertions.assertTrue(frozenSeconds < maxFrozenSeconds,
+				"The subscriber's video froze while the publisher dropped its top spatial layer: " + summary);
 
 		// And it must be able to follow the publisher back up (this needs a keyframe)
 		this.selectMatOption(user, "#openvidu-instance-0 #restart-video-resolution", "1920x1080");
