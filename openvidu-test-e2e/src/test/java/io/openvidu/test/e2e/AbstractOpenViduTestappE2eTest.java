@@ -1673,14 +1673,17 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 		List<String> errors = decodeLog.lines().filter(l -> l.contains("[error]") || l.contains("[fatal]"))
 				.filter(l -> !l.startsWith("[null @")).toList();
 		Assertions.assertTrue(errors.isEmpty(), "Decoding reported errors: " + errors);
-		java.util.regex.Matcher frame = java.util.regex.Pattern
-				.compile("Parsed_showinfo.* n: *\\d+ .* s:(\\d+x\\d+) .* checksum:([0-9A-F]+)").matcher(decodeLog);
+		// showinfo writes the line of a frame in several calls, and a message of another
+		// thread of FFmpeg (the null muxer's, the progress) can cut it between two of
+		// them: the size and the checksum of a frame are looked for on their own
 		Map<String, Long> framesBySize = new LinkedHashMap<>();
-		List<String> checksums = new ArrayList<>();
-		while (frame.find()) {
-			framesBySize.merge(frame.group(1), 1L, Long::sum);
-			checksums.add(frame.group(2));
+		java.util.regex.Matcher size = java.util.regex.Pattern.compile(" n: *\\d+ pts:.* s:(\\d+x\\d+) ")
+				.matcher(decodeLog);
+		while (size.find()) {
+			framesBySize.merge(size.group(1), 1L, Long::sum);
 		}
+		List<String> checksums = java.util.regex.Pattern.compile("(?<!plane_)checksum:([0-9A-F]{8})").matcher(decodeLog)
+				.results().map(r -> r.group(1)).toList();
 		log.info("Track egress recording {}: decoded frames by size {}", file.getFileName(), framesBySize);
 		// MP4's edit list can leave the last packet out of the presentation (flag D)
 		long presented = packets.stream().filter(p -> !p[1].contains("D")).count();
