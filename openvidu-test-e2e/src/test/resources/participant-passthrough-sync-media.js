@@ -16,12 +16,15 @@
 // A recording keeps audio and video in sync when each white flash starts with
 // a beep, whenever each track was published.
 //
-// A camera track that livekit-client stops (it does on every mute) is kept live
-// and handed out again by the next getUserMedia. Chrome times every new canvas
-// capture track afresh, so a camera reopened as a new track sent RTP timestamps
-// 30-90 ms off its frames, which a real camera does not do (with Chrome's fake
-// capture device they stay within 1 ms across reopens): the recordings would
-// show an A/V offset that no SFU or egress introduced.
+// Every frame is handed to the browser as it is drawn, stamped with the time it
+// was drawn at (see capture). In Chrome that is not canvas.captureStream(): when a
+// video starts being sent, Chrome asks its source for a frame, and a canvas answers
+// with the last one it captured, with the time of that one. WebRTC takes the age of
+// that frame for the delay of the source, and from then on gives every frame of the
+// track an RTP timestamp that much too early (webrtc::TimestampAligner). With the
+// page busy joining a Room that was up to 80 ms, different for each track, and the
+// recordings, which place the video by those timestamps, showed an A/V offset that
+// no SFU or egress introduced.
 (function () {
   if (window.__ovSyncMedia) {
     return;
@@ -31,6 +34,7 @@
   var HEIGHT = 480;
   var SCREEN_WIDTH = 800;
   var SCREEN_HEIGHT = 600;
+  var FRAME_RATE = 30;
   var MARKER_MS = 100;
   var BAR_PERIOD_MS = 2000; // a multiple of 1000: the bar also tells whole seconds
   // The page clock starts within BAR_PERIOD_MS of the page's load, in phase with
@@ -68,16 +72,38 @@
     ctx.font = '40px sans-serif';
     ctx.fillText((t / 1000).toFixed(1), 20, 60);
   }
+  // A track with what is drawn on a canvas, and the function to call after each drawing
+  function capture(canvas) {
+    if (!window.MediaStreamTrackGenerator) {
+      // Firefox has none: its canvas track takes a frame every time the canvas is drawn
+      return { track: canvas.captureStream().getVideoTracks()[0], drawn: function () {} };
+    }
+    var track = new MediaStreamTrackGenerator({ kind: 'video' });
+    var writer = track.writable.getWriter();
+    return {
+      track: track,
+      drawn: function () {
+        // a browser that has not taken the previous frame yet misses this one
+        if (writer.desiredSize > 0) {
+          writer.write(new VideoFrame(canvas, { timestamp: Math.round(performance.now() * 1000), alpha: 'discard' }));
+        }
+      }
+    };
+  }
+  var cameraCapture = capture(camera);
+  var screenCapture = capture(screen);
   function draw() {
     var t = clock();
     drawOn(camera, t);
+    cameraCapture.drawn();
     drawOn(screen, t);
+    screenCapture.drawn();
   }
   // timers keep running (throttled) in background tabs, where requestAnimationFrame stops
-  setInterval(draw, 1000 / 60);
+  setInterval(draw, 1000 / FRAME_RATE);
   draw();
-  var video = camera.captureStream(30).getVideoTracks()[0];
-  var screenVideo = screen.captureStream(30).getVideoTracks()[0];
+  var video = cameraCapture.track;
+  var screenVideo = screenCapture.track;
 
   var audioContext = new AudioContext({ sampleRate: 48000 });
   var destination = audioContext.createMediaStreamDestination();
@@ -115,20 +141,21 @@
   document.addEventListener('click', resume, true);
   document.addEventListener('keydown', resume, true);
 
-  // camera tracks stopped by the page, still live, for the next getUserMedia
-  var stoppedCameras = [];
-  function cameraTrack() {
-    var track = stoppedCameras.pop();
-    if (!track) {
-      track = video.clone();
-      track.stop = function () {
-        if (stoppedCameras.indexOf(track) < 0) {
-          stoppedCameras.push(track);
+  // As with a real device, the tracks are handed over once their size is known: the
+  // clone of a MediaStreamTrackGenerator has it from its first frame
+  function streamOf(tracks) {
+    return new Promise(function (resolve) {
+      (function check() {
+        var sized = tracks.every(function (track) {
+          return track.kind === 'audio' || !window.MediaStreamTrackGenerator || track.getSettings().width;
+        });
+        if (sized) {
+          resolve(new MediaStream(tracks));
+        } else {
+          setTimeout(check, 5);
         }
-      };
-    }
-    track.enabled = true;
-    return track;
+      })();
+    });
   }
 
   var originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
@@ -139,12 +166,12 @@
       tracks.push(audio.clone());
     }
     if (constraints && constraints.video) {
-      tracks.push(cameraTrack());
+      tracks.push(video.clone());
     }
     if (tracks.length === 0) {
       return originalGetUserMedia(constraints);
     }
-    return Promise.resolve(new MediaStream(tracks));
+    return streamOf(tracks);
   };
   // the screen flashes with the camera: it must be in sync with the microphone too
   // with audio when asked for it, as Chrome does when the user shares a tab's
@@ -155,7 +182,7 @@
     if (constraints && constraints.audio) {
       tracks.push(audio.clone());
     }
-    return Promise.resolve(new MediaStream(tracks));
+    return streamOf(tracks);
   };
 
   window.__ovSyncMedia = true;
