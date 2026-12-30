@@ -29,6 +29,7 @@
 #
 # Never print the logs of the deployment's containers here: this repository is public.
 name: OpenVidu E2E iOS tests
+run-name: "[${{ inputs.rtc-engine || 'mediasoup' }}] ${{ github.event.pull_request.title || 'OpenVidu E2E iOS tests' }}"
 on:
   schedule:
     # After the nightly images of the deployment
@@ -72,7 +73,7 @@ concurrency:
 
 jobs:
   ios-e2e:
-    name: iOS E2E tests (${{ matrix.name }})
+    name: iOS E2E tests (${{ matrix.name }}, ${{ inputs.rtc-engine || 'mediasoup' }})
     runs-on: macos-15-intel
     timeout-minutes: 90
     strategy:
