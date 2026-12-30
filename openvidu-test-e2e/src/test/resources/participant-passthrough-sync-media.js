@@ -9,7 +9,7 @@
 //     that clock, whatever its width, so the left edge of the bar in any frame
 //     tells the page time it was drawn at, within 2 s and to a few ms (whole
 //     seconds at 0 and half the width);
-//   - a WebAudio 1 kHz tone that sounds during the first 100 ms of every second
+//   - a 1 kHz tone that sounds during the first 100 ms of every second
 //     of the same clock, and is silent otherwise.
 // The page clock keeps the phase of the wall clock (within BAR_PERIOD_MS), so
 // every page on the host flashes and beeps on the same whole seconds.
@@ -25,6 +25,14 @@
 // page busy joining a Room that was up to 80 ms, different for each track, and the
 // recordings, which place the video by those timestamps, showed an A/V offset that
 // no SFU or egress introduced.
+//
+// The sound is made from the clock too (see microphone), not with WebAudio. When the
+// machine stops the browser for a moment, as it can while the container of the next
+// browser starts, WebAudio does not make the sound of that time afterwards. Chrome
+// counts samples to timestamp the audio, so everything after it is that much too
+// early: 350 ms stopped put the beeps of a recording 290 ms early for 12 s, until the
+// egress had enough sender reports to notice. Firefox has no other way than WebAudio,
+// and keeps that weakness.
 (function () {
   if (window.__ovSyncMedia) {
     return;
@@ -105,36 +113,87 @@
   var video = cameraCapture.track;
   var screenVideo = screenCapture.track;
 
-  var audioContext = new AudioContext({ sampleRate: 48000 });
-  var destination = audioContext.createMediaStreamDestination();
-  var oscillator = audioContext.createOscillator();
-  oscillator.frequency.value = 1000;
-  var gain = audioContext.createGain();
-  gain.gain.value = 0;
-  oscillator.connect(gain).connect(destination);
-  oscillator.start();
-  var audio = destination.stream.getAudioTracks()[0];
+  // The microphone of Chrome. It runs in a worker, whose timers do not wait for the
+  // page. Every 10 ms it hands over all the sound up to that time, so after a stop of
+  // the browser it also hands over what is missing, as the buffer of a real device does.
+  function microphone() {
+    var RATE = 48000;
+    var CHUNK = RATE / 100;
+    onmessage = function (event) {
+      var writer = event.data.writable.getWriter();
+      var start = performance.timeOrigin + performance.now();
+      var phase = start % 1000;
+      var written = 0;
+      setInterval(function () {
+        var elapsed = performance.timeOrigin + performance.now() - start;
+        while (((written + CHUNK) * 1000) / RATE <= elapsed) {
+          // stereo, as WebAudio's: livekit-client publishes a mono track in another way
+          var samples = new Float32Array(CHUNK * 2);
+          for (var i = 0; i < CHUNK; i++) {
+            var t = phase + ((written + i) * 1000) / RATE;
+            if (t % 1000 < event.data.markerMs) {
+              samples[i] = samples[CHUNK + i] = 0.5 * Math.sin(2 * Math.PI * t); // 1 kHz: a cycle per ms
+            }
+          }
+          writer.write(
+            new AudioData({
+              format: 'f32-planar',
+              sampleRate: RATE,
+              numberOfFrames: CHUNK,
+              numberOfChannels: 2,
+              timestamp: Math.round((written * 1000000) / RATE),
+              data: samples
+            })
+          );
+          written += CHUNK;
+        }
+      }, 10);
+    };
+  }
 
-  // Beeps are scheduled on the audio clock, a few hundred ms ahead, mapping each
-  // whole second of the page clock to audio time at the moment of scheduling.
-  var nextBeep = Math.ceil(clock() / 1000) * 1000;
-  setInterval(function () {
-    var now = clock();
-    var audioNow = audioContext.currentTime;
-    while (nextBeep < now + 300) {
-      if (nextBeep >= now) {
-        var at = audioNow + (nextBeep - now) / 1000;
-        gain.gain.setValueAtTime(0.5, at);
-        gain.gain.setValueAtTime(0, at + MARKER_MS / 1000);
+  // The microphone of Firefox. Beeps are scheduled on the audio clock, a few hundred ms
+  // ahead, mapping each whole second of the page clock to audio time at the moment of
+  // scheduling.
+  var audioContext;
+  function webAudio() {
+    audioContext = new AudioContext({ sampleRate: 48000 });
+    var destination = audioContext.createMediaStreamDestination();
+    var oscillator = audioContext.createOscillator();
+    oscillator.frequency.value = 1000;
+    var gain = audioContext.createGain();
+    gain.gain.value = 0;
+    oscillator.connect(gain).connect(destination);
+    oscillator.start();
+    var nextBeep = Math.ceil(clock() / 1000) * 1000;
+    setInterval(function () {
+      var now = clock();
+      var audioNow = audioContext.currentTime;
+      while (nextBeep < now + 300) {
+        if (nextBeep >= now) {
+          var at = audioNow + (nextBeep - now) / 1000;
+          gain.gain.setValueAtTime(0.5, at);
+          gain.gain.setValueAtTime(0, at + MARKER_MS / 1000);
+        }
+        nextBeep += 1000;
       }
-      nextBeep += 1000;
-    }
-  }, 50);
+    }, 50);
+    return destination.stream.getAudioTracks()[0];
+  }
+
+  var audio;
+  if (window.MediaStreamTrackGenerator) {
+    audio = new MediaStreamTrackGenerator({ kind: 'audio' });
+    var writable = audio.writable;
+    var worker = new Worker(URL.createObjectURL(new Blob(['(' + microphone + ')()'])));
+    worker.postMessage({ writable: writable, markerMs: MARKER_MS }, [writable]);
+  } else {
+    audio = webAudio();
+  }
 
   // Autoplay policies keep the context suspended until a user gesture: the
   // WebDriver clicks on the testapp buttons count as one.
   function resume() {
-    if (audioContext.state !== 'running') {
+    if (audioContext && audioContext.state !== 'running') {
       audioContext.resume();
     }
   }
