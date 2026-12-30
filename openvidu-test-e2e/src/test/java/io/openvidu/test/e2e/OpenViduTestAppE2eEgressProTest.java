@@ -132,11 +132,11 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	// A flash and a beep further apart than this are not each other's pair
 	private static final double MARKER_PAIR_WINDOW = 0.4;
 	// Timestamps are the original ones when every beep lands on the same fraction
-	// of a second as the others, within this tolerance. The synthetic source itself
-	// wanders: over a long recording the beeps move up to 40 ms in the audio, whose
-	// timestamps are evenly spaced (the browser's audio clocks against the page
-	// clock); the errors this check is for are 100 ms and more (a track placed off,
-	// frames moved or dropped)
+	// of a second as the others, within this tolerance. In Firefox the synthetic
+	// source itself wanders: over a long recording the beeps move up to 40 ms in the
+	// audio, whose timestamps are evenly spaced (the browser's audio clocks against
+	// the page clock); the errors this check is for are 100 ms and more (a track
+	// placed off, frames moved or dropped)
 	private static final double AUDIO_PHASE_TOLERANCE_MS = 60;
 	// And when every video frame keeps the place the bar gives it on the page clock
 	// (file time - page time), within this tolerance of the track's median. The bar
