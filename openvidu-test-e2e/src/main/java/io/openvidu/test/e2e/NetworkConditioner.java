@@ -89,6 +89,12 @@ public class NetworkConditioner {
 	// than the usual 1-2 s. Killed halfway, it leaves the impairment installed.
 	private static final int PUMBA_STOP_GRACE_SEC = 20;
 
+	/**
+	 * How long a sidecar container may take. Its commands are instant, but on a CI
+	 * runner with a busy disk a "docker run" alone has taken more than 30 seconds.
+	 */
+	private static final int SIDECAR_TIMEOUT_SEC = 120;
+
 	public enum Direction {
 		OUTBOUND, INBOUND
 	}
@@ -475,7 +481,7 @@ public class NetworkConditioner {
 		log.info("Impairing the packets leaving container {} towards port {} with netem {}", targetContainer,
 				remotePorts, netem);
 		impairedContainer = targetContainer;
-		String out = nettools(targetContainer, "sh", "-c \"" + script + "\"", 120);
+		String out = nettools(targetContainer, "sh", "-c \"" + script + "\"");
 		// a command that timed out returns no output either
 		String qdiscs = nettools(targetContainer, "tc", "qdisc show dev eth0");
 		if (!out.isBlank() || !qdiscs.contains("netem")) {
@@ -578,7 +584,7 @@ public class NetworkConditioner {
 	// Runs a script in the host's network namespace through the nettools image
 	private static String hostNettools(String script) {
 		return commandLine.executeCommand("docker run --rm --network host --cap-add NET_ADMIN --entrypoint sh "
-				+ NETTOOLS_IMAGE + " -c '" + script + "' 2>&1", 60);
+				+ NETTOOLS_IMAGE + " -c '" + script + "' 2>&1", SIDECAR_TIMEOUT_SEC);
 	}
 
 	/**
@@ -680,7 +686,7 @@ public class NetworkConditioner {
 	 * the args would be handed to tail.
 	 */
 	private static String nettools(String targetContainer, String entrypoint, String args) {
-		return nettools(targetContainer, entrypoint, args, 30);
+		return nettools(targetContainer, entrypoint, args, SIDECAR_TIMEOUT_SEC);
 	}
 
 	private static String nettools(String targetContainer, String entrypoint, String args, int timeoutSec) {
@@ -697,7 +703,7 @@ public class NetworkConditioner {
 
 	private static void runPumba(String cmd) {
 		log.info("Applying network impairment via Pumba: {}", cmd);
-		String out = commandLine.executeCommand(cmd, 60);
+		String out = commandLine.executeCommand(cmd, SIDECAR_TIMEOUT_SEC);
 		log.info("Pumba started: {}", out);
 	}
 }
