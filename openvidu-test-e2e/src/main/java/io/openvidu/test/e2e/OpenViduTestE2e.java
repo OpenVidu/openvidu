@@ -1119,6 +1119,20 @@ public class OpenViduTestE2e {
 		}
 	}
 
+	/**
+	 * Has the emulator stay on its Wi-Fi when the machine is too busy for it. The
+	 * kernel takes an access point for gone when it misses 7 beacons in a row (0.7
+	 * s) and then gets no answer to a probe in 0.5 s, and an emulator short of CPU
+	 * does miss them, although its access point is virtual and always there. Its
+	 * Wi-Fi was then down for 5 to 25 s in the middle of a test
+	 * ("CTRL-EVENT-BEACON-LOSS" and "CTRL-EVENT-DISCONNECTED ... reason=4
+	 * locally_generated=1" of wpa_supplicant, in the diagnostics of CI runs
+	 * 52991816445 and 52991820979). The probe now has 30 s to be answered.
+	 */
+	private void keepWifiOfBusyAndroidEmulator() throws Exception {
+		androidShell("su", "root", "sh", "-c", "'echo 30000 > /sys/module/mac80211/parameters/probe_wait_ms'");
+	}
+
 	/** What the emulator says of its Wi-Fi, for the log: cmd wifi status and wlan0 */
 	private String androidWifiState() {
 		try {
@@ -1149,6 +1163,7 @@ public class OpenViduTestE2e {
 	 * is back in about 4 s.
 	 */
 	private void useOnlyWifiInAndroidEmulator() throws Exception {
+		keepWifiOfBusyAndroidEmulator();
 		androidShell("settings", "put", "global", "captive_portal_mode", "0");
 		androidShell("svc", "data", "disable");
 		final long start = System.currentTimeMillis();

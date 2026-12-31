@@ -283,7 +283,11 @@ platform as well as the emulator and Appium):
    emulator whose Wi-Fi is not up after 60 seconds is replaced by a new one,
    once, before the test does anything, and the results table lists it: the
    first emulator of a CI job had no network at all a minute after booting,
-   while the next one had its Wi-Fi in 9 seconds.
+   while the next one had its Wi-Fi in 9 seconds. The emulator's kernel waits 30
+   seconds, not half a second, for its access point to answer before it leaves the
+   Wi-Fi (`keepWifiOfBusyAndroidEmulator`): on a busy machine it missed the
+   beacons and the answer, and the Wi-Fi went down for 5 to 25 seconds in the
+   middle of a test.
    After a failed test the next one boots a new emulator, and the last test
    stops it. The tests are
    skipped on a host without KVM: there the emulator would need tens of minutes
