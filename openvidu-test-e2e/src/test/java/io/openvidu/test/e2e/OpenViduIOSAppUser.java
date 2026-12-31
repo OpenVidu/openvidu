@@ -20,6 +20,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import io.appium.java_client.AppiumBy;
+import io.appium.java_client.appmanagement.ApplicationState;
 import io.appium.java_client.ios.IOSDriver;
 import io.openvidu.test.browsers.IOSAppUser;
 
@@ -52,11 +53,12 @@ public class OpenViduIOSAppUser {
 	public enum IOSApp {
 
 		/** src/test/resources/ios-app, LiveKit Swift SDK */
-		NATIVE("iOS", "IOS_APP", "ios-app", "OpenViduE2E", true),
+		NATIVE("iOS", "IOS_APP", "ios-app", "OpenViduE2E", "io.openvidu.test.ios", true),
 		/** src/test/resources/react-native-app, LiveKit React Native SDK */
-		REACT_NATIVE("React Native", "IOS_REACT_NATIVE_APP", "react-native-app", "OpenViduE2E", false),
+		REACT_NATIVE("React Native", "IOS_REACT_NATIVE_APP", "react-native-app", "OpenViduE2E",
+				"io.openvidu.test.reactnative", false),
 		/** src/test/resources/flutter-app, LiveKit Flutter SDK */
-		FLUTTER("Flutter", "IOS_FLUTTER_APP", "flutter-app", "Runner", false);
+		FLUTTER("Flutter", "IOS_FLUTTER_APP", "flutter-app", "Runner", "io.openvidu.test.flutter", false);
 
 		private final String sdk;
 
@@ -69,6 +71,9 @@ public class OpenViduIOSAppUser {
 		/** The name of its process in the iPhone, for its log */
 		public final String process;
 
+		/** Its bundle identifier, for Appium to ask whether it runs and to open it */
+		public final String bundleId;
+
 		/**
 		 * Whether it publishes a camera in the Simulator, which has none: only the
 		 * native app, which draws a test pattern, and mixes a test tone into its
@@ -76,11 +81,13 @@ public class OpenViduIOSAppUser {
 		 */
 		public final boolean publishesCamera;
 
-		IOSApp(String sdk, String appProperty, String directory, String process, boolean publishesCamera) {
+		IOSApp(String sdk, String appProperty, String directory, String process, String bundleId,
+				boolean publishesCamera) {
 			this.sdk = sdk;
 			this.appProperty = appProperty;
 			this.directory = directory;
 			this.process = process;
+			this.bundleId = bundleId;
 			this.publishesCamera = publishesCamera;
 		}
 
@@ -96,6 +103,9 @@ public class OpenViduIOSAppUser {
 
 	/** How long a tap on a switch has to change its value */
 	private static final long SWITCH_WAIT_MILLIS = 2000;
+
+	/** How many times a text is typed into a field that does not hold it afterwards */
+	private static final int TYPE_ATTEMPTS = 3;
 
 	private final IOSAppUser appUser;
 
@@ -219,9 +229,26 @@ public class OpenViduIOSAppUser {
 				.getAsJsonObject();
 	}
 
+	/** Whether the app closed by itself, which is what a crash looks like from here */
+	public boolean hasClosed() {
+		try {
+			return this.getDriver().queryAppState(this.app.bundleId) == ApplicationState.NOT_RUNNING;
+		} catch (RuntimeException e) {
+			log.warn("Appium does not tell whether the {} app runs: {}", this.app, e.getMessage());
+			return false;
+		}
+	}
+
+	/** Opens the app again once it has closed, and waits until it shows its status */
+	public void openAgain(Duration timeout) throws InterruptedException {
+		this.getDriver().activateApp(this.app.bundleId);
+		this.waitUntilStatus("the app to be open again", status -> status.has("state"), timeout);
+	}
+
 	/**
 	 * Waits until the app's status fulfils the condition and returns it. Fails
-	 * after the timeout, quoting the last status.
+	 * after the timeout, or as soon as the app no longer runs, quoting the last
+	 * status.
 	 */
 	public JsonObject waitUntilStatus(String description, Predicate<JsonObject> condition, Duration timeout)
 			throws InterruptedException {
@@ -240,6 +267,9 @@ public class OpenViduIOSAppUser {
 				// Not yet: the status is not JSON until the app writes its first one, half a
 				// second after starting, and the condition may look for what it lacks yet
 				lastError = e;
+				Assertions.assertFalse(this.hasClosed(), "iOS app: the " + this.app
+						+ " app closed by itself while the test waited for " + description + ". Last status: "
+						+ lastStatus);
 			}
 			if (System.currentTimeMillis() > deadline) {
 				Assertions.fail("iOS app: timeout after " + timeout.toSeconds() + " s waiting for " + description
@@ -256,11 +286,32 @@ public class OpenViduIOSAppUser {
 
 	/**
 	 * Types the text into the field and checks that it holds exactly that: the
-	 * keyboard of iOS can change what is typed (the apps turn its corrections off).
+	 * keyboard of iOS can change what is typed (the apps turn its corrections off),
+	 * and on a busy Mac it loses characters (CI run 52328707972: "w7880/" was left
+	 * of "ws://192.168.106.2:7880/"), so the text is typed again, up to
+	 * TYPE_ATTEMPTS times, while the field holds anything else
+	 */
+	private void type(String id, String text) {
+		final String expected = text == null ? "" : text;
+		String typed = null;
+		for (int attempt = 1; attempt <= TYPE_ATTEMPTS; attempt++) {
+			this.typeOnce(id, expected);
+			typed = valueOf(this.view(id));
+			if (expected.equals(typed)) {
+				return;
+			}
+			// Not what it holds: one of the fields takes the access token
+			log.warn("The field {} of the iOS app holds {} characters after typing {} into it (attempt {} of {})", id,
+					typed.length(), expected.length(), attempt, TYPE_ATTEMPTS);
+		}
+		Assertions.assertEquals(expected, typed, "The field " + id + " of the iOS app does not hold what was typed");
+	}
+
+	/**
 	 * The field of a React Native or Flutter app is tapped first, as on Android,
 	 * so that it has the keyboard's focus before XCUITest types
 	 */
-	private void type(String id, String text) {
+	private void typeOnce(String id, String text) {
 		WebElement input = this.view(id);
 		if (this.app != IOSApp.NATIVE) {
 			input.click();
@@ -268,11 +319,9 @@ public class OpenViduIOSAppUser {
 		if (!valueOf(input).isEmpty()) {
 			input.clear();
 		}
-		if (text != null && !text.isEmpty()) {
+		if (!text.isEmpty()) {
 			input.sendKeys(text);
 		}
-		Assertions.assertEquals(text == null ? "" : text, valueOf(this.view(id)),
-				"The field " + id + " of the iOS app does not hold what was typed");
 	}
 
 	/** The text of a field: its value, which is its placeholder when it is empty */
