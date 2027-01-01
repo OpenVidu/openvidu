@@ -6,20 +6,20 @@
   "dependencies": {
     "@livekit/react-native": "3.2.0",
     "@livekit/react-native-webrtc": "150.2.0",
-    "livekit-client": "2.26.2",
-    "react": "19.3.0",
-    "react-native": "0.88.1",
+    "livekit-client": "2.26.3",
+    "react": "19.3.1",
+    "react-native": "0.89.1",
     "react-native-safe-area-context": "5.11.1"
   },
   "devDependencies": {
-    "@babel/core": "^7.25.2",
-    "@babel/preset-env": "^7.25.3",
-    "@babel/runtime": "^7.25.0",
-    "@react-native-community/cli": "20.2.0",
-    "@react-native-community/cli-platform-android": "20.2.0",
-    "@react-native-community/cli-platform-ios": "20.2.0",
-    "@react-native/babel-preset": "0.88.1",
-    "@react-native/metro-config": "0.88.1"
+    "@babel/core": "^8.1.9",
+    "@babel/preset-env": "^8.1.5",
+    "@babel/runtime": "^8.1.8",
+    "@react-native-community/cli": "21.1.2",
+    "@react-native-community/cli-platform-android": "21.1.2",
+    "@react-native-community/cli-platform-ios": "21.1.2",
+    "@react-native/babel-preset": "0.89.1",
+    "@react-native/metro-config": "0.89.1"
   },
   "engines": {
     "node": ">= 22.11.0"
