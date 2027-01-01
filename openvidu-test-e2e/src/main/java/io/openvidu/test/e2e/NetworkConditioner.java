@@ -1,8 +1,14 @@
 package io.openvidu.test.e2e;
 
+import java.io.BufferedReader;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -346,10 +352,73 @@ public class NetworkConditioner {
 		blockOutboundPackets(targetContainer, Protocol.TCP, mediaPortRange);
 		blockOutboundPackets(targetContainer, Protocol.TCP, SFU_ICE_TCP_PORT);
 		blockOutboundPackets(targetContainer, Protocol.UDP, SFU_TURN_UDP_PORT);
-		// No test may go on without the blackout it asked for. Checked once all the
-		// rules are in: a check after each one would make the first ones last longer.
+		// Checked once all the rules are in: a check after each one would make the first
+		// ones last longer
+		assertBlackout(targetContainer, mediaPortRange, nettools(targetContainer, "iptables", "-S OUTPUT"));
+	}
+
+	/**
+	 * The blackout of {@link #blackoutOutbound} until {@code end} completes, or for
+	 * exactly {@code maxSec} seconds if it does not (or is null). Returns once the
+	 * blackout is over: whether it was {@code end} that ended it.
+	 *
+	 * A single sidecar sets the rules, waits and removes them, so how long docker
+	 * takes to start a container does not make the blackout longer: with one
+	 * container per rule and another one to remove them, 18 s were 20.5 to 21.5 s in
+	 * CI, and more on a slow machine.
+	 */
+	public static boolean blackoutOutboundUntil(String targetContainer, String mediaPortRange, Future<?> end,
+			int maxSec) throws Exception {
+		clear();
+		// so that clear() removes the rules if the sidecar did not get to do it
+		blackoutContainer = targetContainer;
+		String ports = mediaPortRange.replace('-', ':'); // iptables ranges are low:high
+		StringBuilder script = new StringBuilder();
+		for (String drop : List.of("udp --dport " + ports, "tcp --dport " + ports, "tcp --dport " + SFU_ICE_TCP_PORT,
+				"udp --dport " + SFU_TURN_UDP_PORT)) {
+			script.append("iptables -A OUTPUT -o eth0 -p ").append(drop).append(" -j DROP; ");
+		}
+		// It waits for a line of its standard input
+		script.append("iptables -S OUTPUT; echo CUT; read -t ").append(maxSec).append(" line; iptables -F OUTPUT");
+		log.info("Dropping every media packet leaving container {} for {} s at most", targetContainer, maxSec);
+		Process sidecar = new ProcessBuilder("docker", "run", "-i", "--rm", "--network", "container:" + targetContainer,
+				"--cap-add", "NET_ADMIN", "--entrypoint", "sh", NETTOOLS_IMAGE, "-c", script.toString())
+				.redirectErrorStream(true).start();
+		CompletableFuture.delayedExecutor(maxSec + SIDECAR_TIMEOUT_SEC, TimeUnit.SECONDS)
+				.execute(sidecar::destroyForcibly);
+		boolean ended = false;
+		try (BufferedReader output = sidecar.inputReader(); Writer input = sidecar.outputWriter()) {
+			StringBuilder rules = new StringBuilder();
+			String line = output.readLine();
+			while (line != null && !line.equals("CUT")) {
+				rules.append(line).append(' ');
+				line = output.readLine();
+			}
+			assertBlackout(targetContainer, mediaPortRange, rules.toString());
+			final long start = System.currentTimeMillis();
+			if (end != null) {
+				try {
+					end.get(maxSec, TimeUnit.SECONDS);
+					ended = true;
+				} catch (TimeoutException e) {
+					log.warn("Nothing ended the blackout of container {} in {} s", targetContainer, maxSec);
+				}
+				// Lifted by itself by now if it got no answer
+				input.write("\n");
+				input.flush();
+			}
+			while (output.readLine() != null) {
+				// until the sidecar has removed the rules
+			}
+			log.info("Container {} spent {} ms without media", targetContainer, System.currentTimeMillis() - start);
+		}
+		return ended;
+	}
+
+	/** No test may go on without the blackout it asked for: rules is what iptables -S OUTPUT printed. */
+	private static void assertBlackout(String targetContainer, String mediaPortRange, String iptablesRules) {
 		// Split on the rule prefix: the command output comes with its lines joined
-		String[] rules = nettools(targetContainer, "iptables", "-S OUTPUT").split("-A OUTPUT");
+		String[] rules = iptablesRules.split("-A OUTPUT");
 		List<String> missing = new ArrayList<>();
 		for (String drop : List.of("udp " + mediaPortRange, "tcp " + mediaPortRange, "tcp " + SFU_ICE_TCP_PORT,
 				"udp " + SFU_TURN_UDP_PORT)) {

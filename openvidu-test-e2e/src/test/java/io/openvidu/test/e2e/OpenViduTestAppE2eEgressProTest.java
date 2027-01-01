@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Locale;
 import java.util.Random;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -183,7 +184,7 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	private static final int MIN_VIDEO_SIDE = 16;
 	// Network trouble (see networkTrouble) starts once the sync engine has settled
 	// and the A/V offset was measured for a while, and lasts NETWORK_TROUBLE_S (an
-	// outage, SHORT_OUTAGE_S or LONG_OUTAGE_S, with OUTAGE_RECOVERY_S after it). The
+	// outage, see SHORT_OUTAGE_S, with OUTAGE_RECOVERY_S after it). The
 	// first estimate the sync engine makes of a track's clock (at 12 s) is often
 	// thrown away at 27-33 s, which puts the track back on arrival times for 9 s and
 	// moves it by up to 90 ms: the trouble starts after that. The recording must be
@@ -248,10 +249,13 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 	private static final int PUBLISHER_JITTER_DELAY_MS = 100;
 	private static final int PUBLISHER_JITTER_MS = 50;
 	// Outages of the publisher's uplink (its media cut, its signaling up). A short
-	// one only cuts the media; a long one outlasts the ICE timeouts, and the client
-	// restarts ICE and keeps its session
-	private static final int SHORT_OUTAGE_S = 3;
-	private static final int LONG_OUTAGE_S = 18;
+	// one only cuts the media; a long one outlasts the ICE timeouts, and ends as soon
+	// as the client starts to reconnect (15 to 17 s), which restarts ICE and keeps
+	// its session. LiveKit may give that restart 5 s to connect, over TCP only, and
+	// then closes the participant, which ends its recording: that happened on pion
+	// 20.6 s into an outage of a fixed length
+	private static final int SHORT_OUTAGE_S = 6;
+	private static final int LONG_OUTAGE_MAX_S = 45;
 	// How long the video may take to show again once the network is back after an
 	// outage: an ICE restart, then a keyframe
 	private static final int OUTAGE_VIDEO_BACK_S = 8;
@@ -3257,8 +3261,24 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 			log.info("Rebuilt room, the {} cell: {} frames in place, {} to {} ms from where its file puts them",
 					file.name(), compared, String.format(Locale.ROOT, "%+.0f", lowest),
 					String.format(Locale.ROOT, "%+.0f", highest));
-			List<double[]> pairs = cell.assertAvSync(3);
-			log.info("Rebuilt room, the {} cell against everyone's voices: {} A/V pairs", file.name(), pairs.size());
+			// The grid shows the last frame of a file until its next one. So the cell's
+			// page time is taken from its steady placement, which a frame shown for longer
+			// does not move, and a beep in a hole of the file is left out: the cell shows a
+			// still picture then (seen: Chrome drew nothing for 0.9 s when a screen share
+			// started on a slow machine)
+			List<double[]> pairs = new ArrayList<>();
+			int inHoles = 0;
+			for (double beep : Recording.markersOf(cell.ofType("audio"))) {
+				Double page = video.steadyPageTimeAt(beep);
+				if (page != null && original.pageTimeAt(beep - file.start()) != null) {
+					pairs.add(new double[] { beep, page - Math.rint(page / 1000) * 1000 });
+				} else if (page != null) {
+					inHoles++;
+				}
+			}
+			cell.assertAvSync(pairs, 3);
+			log.info("Rebuilt room, the {} cell against everyone's voices: {} A/V pairs, {} beeps in holes of the file",
+					file.name(), pairs.size(), inHoles);
 		}
 	}
 
@@ -4253,10 +4273,13 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		PUBLISHER_JITTER(NETWORK_TROUBLE_S),
 		/** The publisher's media uplink cut for SHORT_OUTAGE_S. */
 		PUBLISHER_SHORT_OUTAGE(SHORT_OUTAGE_S),
-		/** The publisher's media uplink cut for LONG_OUTAGE_S: ICE is restarted. */
-		PUBLISHER_LONG_OUTAGE(LONG_OUTAGE_S);
+		/**
+		 * The publisher's media uplink cut until its client starts to reconnect, which
+		 * restarts ICE: LONG_OUTAGE_MAX_S at most.
+		 */
+		PUBLISHER_LONG_OUTAGE(LONG_OUTAGE_MAX_S);
 
-		/** How long the trouble lasts. */
+		/** How long the trouble lasts, or may last (PUBLISHER_LONG_OUTAGE). */
 		final int seconds;
 
 		Trouble(int seconds) {
@@ -4342,14 +4365,27 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 				NetworkConditioner.applyDelay(getNetemContainerName(bridged), PUBLISHER_JITTER_DELAY_MS,
 						PUBLISHER_JITTER_MS, revertAfter, SFU_MEDIA_PORTS);
 				break;
+			// An outage cuts the media ports, ICE-TCP and TURN, so that the client cannot
+			// escape it. It is over when these return
 			case PUBLISHER_SHORT_OUTAGE:
+				NetworkConditioner.blackoutOutboundUntil(getNetemContainerName(bridged),
+						NetworkConditioner.SFU_RTC_PORT_RANGE, null, trouble.seconds);
+				break;
 			case PUBLISHER_LONG_OUTAGE:
-				// the media ports, ICE-TCP and TURN: the client cannot escape the outage
-				NetworkConditioner.blackoutOutbound(getNetemContainerName(bridged),
-						NetworkConditioner.SFU_RTC_PORT_RANGE, trouble.seconds);
+				CompletableFuture<JsonObject> reconnecting = new CompletableFuture<>();
+				for (String event : List.of("signalReconnecting", "reconnecting")) {
+					bridged.getEventManager().on(0, event, "RoomEvent", reconnecting::complete);
+				}
+				Assertions.assertTrue(
+						NetworkConditioner.blackoutOutboundUntil(getNetemContainerName(bridged),
+								NetworkConditioner.SFU_RTC_PORT_RANGE, reconnecting, trouble.seconds),
+						"The publisher did not start to reconnect within " + trouble.seconds
+								+ " s of losing its network");
 				break;
 			}
-			Thread.sleep(trouble.seconds * 1000L);
+			if (!trouble.outage()) {
+				Thread.sleep(trouble.seconds * 1000L);
+			}
 		} finally {
 			NetworkConditioner.clear();
 		}
@@ -4361,12 +4397,15 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 
 		if (trouble.outage()) {
 			// whether the client resumed its session or left and joined again
-			log.info("Publisher events after the outage: reconnecting {}, reconnected {}, localTrackPublished {}",
+			log.info(
+					"Publisher events after the outage: signalReconnecting {}, reconnecting {}, reconnected {},"
+							+ " localTrackPublished {}",
+					bridged.getEventManager().getNumEvents("signalReconnecting-RoomEvent").get(),
 					bridged.getEventManager().getNumEvents("reconnecting-RoomEvent").get(),
 					bridged.getEventManager().getNumEvents("reconnected-RoomEvent").get(),
 					bridged.getEventManager().getNumEvents("localTrackPublished-RoomEvent").get());
-			Assertions.assertEquals("EGRESS_ACTIVE", status(getEgress(egressId)), "The recording must go on through a "
-					+ trouble.seconds + " s outage of its participant's uplink: " + getEgress(egressId));
+			Assertions.assertEquals("EGRESS_ACTIVE", status(getEgress(egressId)), "The recording must go on through "
+					+ trouble + ": " + getEgress(egressId));
 		}
 		Recording recording = stopAndGetRecording(egressId);
 		recording.assertFinalized();
@@ -4418,9 +4457,9 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 			double videoBackBy = troubleTo + OUTAGE_VIDEO_BACK_S + 2;
 			Assertions.assertTrue(holes.stream().allMatch(h -> h[0] >= outageFrom && h[1] <= videoBackBy),
 					String.format(Locale.ROOT,
-							"The video may only have holes during the %d s outage (%.1f-%.1f s), and must show again"
+							"The video may only have holes during the outage (%.1f-%.1f s), and must show again"
 									+ " at most %d s after it (by %.1f s): it has %s",
-							trouble.seconds, troubleFrom, troubleTo, OUTAGE_VIDEO_BACK_S, videoBackBy,
+							troubleFrom, troubleTo, OUTAGE_VIDEO_BACK_S, videoBackBy,
 							FileTrack.format(holes)));
 			video.assertTopLayerBack(troubleTo, sent);
 			break;
@@ -6212,6 +6251,21 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		}
 
 		/**
+		 * The page time in ms that the video shows at file time t by its steady
+		 * placement (steadyPlacements) at the frame nearest to t, or null without a
+		 * frame that shows the bar less than 0.25 s from t.
+		 */
+		Double steadyPageTimeAt(double t) {
+			double[] nearest = null;
+			for (double[] p : steadyPlacements()) {
+				if (nearest == null || Math.abs(p[0] - t) < Math.abs(nearest[0] - t)) {
+					nearest = p;
+				}
+			}
+			return nearest == null || Math.abs(nearest[0] - t) > 0.25 ? null : t * 1000 - nearest[1];
+		}
+
+		/**
 		 * The timestamps are the original ones, whatever happened to the track in
 		 * between: every frame of a video track keeps the place the bar gives it on
 		 * the page clock, and every beep of an audio track lands on the same fraction
@@ -7225,7 +7279,11 @@ public class OpenViduTestAppE2eEgressProTest extends AbstractOpenViduTestappE2eT
 		 * at least minPairs such beeps. Returns the pairs as [beep time, offset in ms].
 		 */
 		List<double[]> assertAvSync(int minPairs) {
-			List<double[]> pairs = avPairs();
+			return assertAvSync(avPairs(), minPairs);
+		}
+
+		/** The same with the pairs given, as [beep time, offset in ms]. */
+		List<double[]> assertAvSync(List<double[]> pairs, int minPairs) {
 			double worst = pairs.stream().mapToDouble(p -> Math.abs(p[1])).max().orElse(0);
 			String report = offsets(pairs);
 			log.info("A/V offsets (audio - video, ms) of {}: {}", file.getFileName(), report);
