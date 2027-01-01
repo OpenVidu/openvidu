@@ -540,6 +540,9 @@ jobs:
             -DOPENVIDU_RTC_ENGINE="$RTC_ENGINE" \
             test | tee "$RUNNER_TEMP/tests.log"
           result=${PIPESTATUS[0]}
+          # The apps that crashed while they connected and were opened again: the tests go on
+          grep -o "CLOSED BY ITSELF: [^.]*" "$RUNNER_TEMP/tests.log" | sort | uniq -c |
+            while read -r count what; do echo "::warning::$what ($count)"; done
           echo "When the server answered late or not at all (the first 200):"
           awk '!/bridge 200\/0\.[0-9]+s tunnel 200\/0\.[0-9]+s/ || /ping lost|previous round/' \
             "$RUNNER_TEMP/server-paths.log" | head -200

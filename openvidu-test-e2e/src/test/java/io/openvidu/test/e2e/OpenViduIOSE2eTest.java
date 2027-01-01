@@ -360,9 +360,31 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 	 * simulcast, until both tracks are published and capture: the test pattern's
 	 * frames, and the test tone's level. The React Native and Flutter apps, with
 	 * their camera off, until their microphone is published: what it records is not
-	 * checked, since it is silence in CI
+	 * checked, since it is silence in CI.
+	 *
+	 * An app that closes by itself meanwhile is opened again and connects again,
+	 * once, as the Android tests do: on a busy Mac the audio system of the
+	 * Simulator stops answering now and then, and it aborts the app that starts its
+	 * microphone then ("SetProperty: RPC timeout. Apparently deadlocked. Aborting
+	 * now.", CI run 52986985338, the Flutter app)
 	 */
 	private void connectIOSApp(OpenViduIOSAppUser app) throws Exception {
+		try {
+			this.connectIOSAppOnce(app);
+		} catch (Exception | AssertionError e) {
+			if (!app.hasClosed()) {
+				throw e;
+			}
+			// The workflow turns the first sentence into a warning of the run
+			log.warn("CLOSED BY ITSELF: the {} app, while it connected. It is opened again and the test goes on. {}",
+					app.app(), e.getMessage());
+			this.logIOSApp(app, 40);
+			app.openAgain(IOS_WAIT);
+			this.connectIOSAppOnce(app);
+		}
+	}
+
+	private void connectIOSAppOnce(OpenViduIOSAppUser app) throws Exception {
 		final AccessToken token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 		token.setIdentity(IOS_APP);
 		token.addGrants(new RoomJoin(true), new RoomName(ROOM), new CanPublish(true), new CanSubscribe(true));
@@ -938,6 +960,11 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 		} catch (Exception e) {
 			log.error("No views of the iOS app: {}", e.getMessage());
 		}
+		this.logIOSApp(iosApp, 600);
+	}
+
+	/** Prints the last lines that the app logged in the last 10 minutes, maxLines at most */
+	private void logIOSApp(OpenViduIOSAppUser app, int maxLines) {
 		try {
 			final String udid = System.getProperty("IOS_SIMULATOR_UDID", "");
 			final Process process = new ProcessBuilder("xcrun", "simctl", "spawn", udid.isBlank() ? "booted" : udid,
@@ -947,7 +974,7 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 					// line for each attribute it reads, hundreds a second. Nor the
 					// activities that UIKit starts for every touch, nor WebRTC's line for
 					// each STUN packet, ten a second
-					"process == \"" + iosApp.app().process + "\" AND eventType == logEvent"
+					"process == \"" + app.app().process + "\" AND eventType == logEvent"
 							+ " AND NOT (subsystem BEGINSWITH \"com.apple.dt\")"
 							+ " AND NOT (subsystem BEGINSWITH \"com.apple.accessibility\")"
 							+ " AND NOT (eventMessage CONTAINS \"STUN\")")
@@ -955,8 +982,8 @@ public class OpenViduIOSE2eTest extends AbstractOpenViduTestappE2eTest {
 			final List<String> lines = new String(process.getInputStream().readAllBytes()).lines().toList();
 			process.waitFor(60, TimeUnit.SECONDS);
 			log.error("Last {} of the {} lines the iOS app logged in the last 10 minutes:\n{}",
-					Math.min(lines.size(), 600), lines.size(),
-					String.join("\n", lines.subList(Math.max(0, lines.size() - 600), lines.size())));
+					Math.min(lines.size(), maxLines), lines.size(),
+					String.join("\n", lines.subList(Math.max(0, lines.size() - maxLines), lines.size())));
 		} catch (Exception e) {
 			log.error("No log of the iOS app: {}", e.getMessage());
 		}
