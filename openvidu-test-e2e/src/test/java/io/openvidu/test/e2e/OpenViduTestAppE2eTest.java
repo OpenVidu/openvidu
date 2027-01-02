@@ -1182,7 +1182,11 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		final String secureLivekitUrlFromOpenViduLocalDeployment = prepareNetemBrowsers();
 
+		// Both browsers are up before anyone joins: a Room lasts 5 minutes in the
+		// evaluation mode of the server, and on a machine with a busy disk a browser's
+		// container alone has taken 30 seconds to start
 		OpenViduTestappUser punchbagUser = setupNetemBrowserUser(secureLivekitUrlFromOpenViduLocalDeployment);
+		OpenViduTestappUser regularUser = setupNetemBrowserUser(secureLivekitUrlFromOpenViduLocalDeployment);
 
 		if (!isPublisher && !isSubscriber) {
 			throw new IllegalArgumentException("At least one of isPublisher or isSubscriber must be true");
@@ -1220,8 +1224,6 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 
 		waitUntilConnectionQuality(punchbagUser, 0, "PunchbagUser", q -> q.contains("excellent"), 20,
 				"Expected baseline connection quality to be EXCELLENT before impairment");
-
-		OpenViduTestappUser regularUser = setupNetemBrowserUser(secureLivekitUrlFromOpenViduLocalDeployment);
 
 		if (isSubscriber) {
 			this.addPublisher(regularUser, true, videoOptimizations, videoOptimizations, videoOptimizations, true, true,
@@ -1630,7 +1632,11 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 						ConnectionQuality.EXCELLENT, 45, "Expected connection quality to settle at EXCELLENT"));
 
 		String container = getNetemContainerName(punchbagUser);
-		final int STEP_PCT = 10;
+		// Steps of 10% where the transitions to GOOD and POOR are expected, and one of
+		// severe loss. Every step counts against the 5 minutes that the Room lasts in
+		// the evaluation mode of the server: its hold, and the container that changes
+		// the loss, which has taken up to 16 seconds on a machine with a busy disk
+		final int[] LOSS_STEPS_PCT = { 10, 20, 30, 40, 50, 75 };
 		final int HOLD_SECONDS = 16;
 
 		// Ramp the PUBLISHER's uplink loss and record, at each step, the WORST
@@ -1643,7 +1649,7 @@ public class OpenViduTestAppE2eTest extends AbstractOpenViduTestappE2eTest {
 		Map<Integer, ConnectionQuality> subscriberQuality = new LinkedHashMap<>();
 		Map<ConnectionQuality, Integer> publisherFirstReported = new LinkedHashMap<>();
 		try {
-			for (int pct = STEP_PCT; pct <= 90; pct += STEP_PCT) {
+			for (int pct : LOSS_STEPS_PCT) {
 				log.info("Packet loss to " + pct + "%");
 				NetworkConditioner.updateOutboundLossPercent(container, pct);
 				holdAndRecordWorstQuality(punchbagUser, regularUser, HOLD_SECONDS * 1000L, pct, publisherQuality,
