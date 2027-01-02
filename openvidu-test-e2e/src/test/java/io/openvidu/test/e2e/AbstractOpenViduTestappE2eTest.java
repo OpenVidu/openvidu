@@ -22,6 +22,7 @@ import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.TestWatcher;
@@ -50,7 +51,8 @@ import livekit.LivekitModels.TrackType;
 
 import static org.openqa.selenium.OutputType.BASE64;
 
-@ExtendWith(AbstractOpenViduTestappE2eTest.DeleteDownloadsOfPassedTests.class)
+@ExtendWith({ AbstractOpenViduTestappE2eTest.DeleteDownloadsOfPassedTests.class,
+		AbstractOpenViduTestappE2eTest.LogIngressSourcesOfFailedTests.class })
 public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 
 	/**
@@ -1749,6 +1751,22 @@ public class AbstractOpenViduTestappE2eTest extends OpenViduTestE2e {
 					.map(AbstractOpenViduTestappE2eTest.class::cast).filter(test -> !test.downloadDirs.isEmpty())
 					.ifPresent(test -> log.info("Downloads of failed test {} kept in {}", context.getDisplayName(),
 							test.downloadDirs));
+		}
+	}
+
+	/**
+	 * Logs what the media servers and ffmpeg publishers that feed the ingresses of a
+	 * failed test printed, before the test's cleanup removes them. An ingress whose
+	 * source stopped sending only shows that no media arrived; the progress that
+	 * ffmpeg prints tells whether it was the source that stalled.
+	 */
+	public static class LogIngressSourcesOfFailedTests implements AfterTestExecutionCallback {
+
+		@Override
+		public void afterTestExecution(ExtensionContext context) {
+			if (context.getExecutionException().isPresent()) {
+				logIngressSources();
+			}
 		}
 	}
 }

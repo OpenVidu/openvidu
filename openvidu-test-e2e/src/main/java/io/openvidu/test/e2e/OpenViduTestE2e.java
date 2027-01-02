@@ -1552,6 +1552,25 @@ public class OpenViduTestE2e {
 		return diagnostics.toString();
 	}
 
+	/**
+	 * Logs the last lines printed by each running container that serves media to an
+	 * ingress (see {@link #startRtspServer} and {@link #startSrtServer}).
+	 */
+	protected static void logIngressSources() {
+		for (GenericContainer<?> container : containers) {
+			if (!RTSP_SERVER_IMAGE.equals(container.getDockerImageName())) {
+				continue;
+			}
+			try {
+				List<String> lines = container.getLogs().lines().filter(line -> !line.isBlank()).toList();
+				log.info("Last lines of ingress source {}:\n{}", container.getContainerName(),
+						String.join("\n", lines.subList(Math.max(0, lines.size() - 40), lines.size())));
+			} catch (Exception e) {
+				log.warn("Could not read the log of ingress source {}: {}", container.getContainerId(), e.toString());
+			}
+		}
+	}
+
 	private void waitUntilLog(GenericContainer<?> container, String regex, int secondsTimeout) {
 		int t = secondsTimeout * 2; // We wait half a second between retries
 		Pattern pattern = Pattern.compile(regex);
